@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
  * is where our scripts print their JSON (wp-env prints its own lines first).
  */
 export function wp(...args: string[]): string {
-    const out = execFileSync('npx', ['wp-env', 'run', 'cli', 'wp', ...args], { encoding: 'utf8' });
+    const out = execFileSync('pnpm', ['exec', 'wp-env', 'run', 'cli', 'wp', ...args], { encoding: 'utf8' });
     const lines = out.trim().split('\n').filter((line) => line.trim() !== '');
     return lines[lines.length - 1] ?? '';
 }
