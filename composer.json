@@ -43,7 +43,7 @@
         "lint": "pint --test",
         "lint:fix": "pint",
         "test": "phpunit",
-        "test:wp-env": "npx wp-env run tests-cli --env-cwd=wp-content/plugins/gds-monitoring php -d memory_limit=1024M vendor/bin/phpunit",
+        "test:wp-env": "pnpm exec wp-env run tests-cli --env-cwd=wp-content/plugins/gds-monitoring php -d memory_limit=1024M vendor/bin/phpunit",
         "stan": "./vendor/bin/phpstan analyse --memory-limit=1G"
     },
     "config": {

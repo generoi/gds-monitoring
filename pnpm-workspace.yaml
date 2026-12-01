@@ -1,0 +1,15 @@
+# Keep npm's flat node_modules layout, as the other gds-* plugins do, so
+# wp-env and Playwright see the same tree they did under npm. Hoisted still
+# installs from the shared store, so the disk saving is unaffected.
+nodeLinker: hoisted
+
+# Wait a week before installing a newly published version. pnpm's setting is
+# in MINUTES: 7 days = 10080 minutes.
+minimumReleaseAge: 10080
+
+# pnpm 11 runs a dependency's install script only when it is named here (npm
+# ran them all), and an unanswered one fails the install.
+# - fs-ext-extra-prebuilt (an optional dependency of wp-env's PHP runtime)
+#   ships prebuilt binaries; its script only builds one when that is missing.
+allowBuilds:
+  fs-ext-extra-prebuilt: false

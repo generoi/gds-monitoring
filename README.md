@@ -139,10 +139,10 @@ Gravity Forms refuses `@example.com` and `@domain.com` (2.9.15 on). What another
 
 ```sh
 composer install
-npm install
-npm run env:start
-npm run test:php      # integration tests in wp-env, with the real Gravity Forms
-npm run test:e2e      # a visitor submitting real forms on wp-env's site, in the installed Google Chrome
+pnpm install
+pnpm run env:start
+pnpm run test:php     # integration tests in wp-env, with the real Gravity Forms
+pnpm run test:e2e     # a visitor submitting real forms on wp-env's site, in the installed Google Chrome
 composer lint
 composer stan
 ```

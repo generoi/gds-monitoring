@@ -1,6 +1,7 @@
 {
     "name": "gds-monitoring",
     "private": true,
+    "packageManager": "pnpm@11.24.0",
     "scripts": {
         "env:start": "wp-env start",
         "env:stop": "wp-env stop",

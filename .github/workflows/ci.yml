@@ -52,9 +52,13 @@ jobs:
           php-version: '8.5'
           coverage: none
 
+      - uses: pnpm/action-setup@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: '**/pnpm-lock.yaml'
 
       - uses: generoi/github-actions/composer-auth@v2
         with:
@@ -62,13 +66,13 @@ jobs:
 
       - name: Install with Gravity Forms ${{ matrix.gravityforms }}
         run: composer require --dev "generoi/gravityforms:${{ matrix.gravityforms }}" --no-interaction --prefer-dist -W
-      - run: npm ci --no-audit --no-fund
+      - run: pnpm install --frozen-lockfile
 
       - name: Start WordPress
-        run: npx wp-env start
+        run: pnpm exec wp-env start
 
       - name: PHP integration tests
-        run: npm run test:php
+        run: pnpm run test:php
 
       - name: End-to-end tests
-        run: npm run test:e2e
+        run: pnpm run test:e2e
