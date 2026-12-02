@@ -14,25 +14,23 @@ function throwingPage(): string {
     return url.toString();
 }
 
-/** Six page views, each waiting until its browser has sent its errors. */
-async function visit(page: Page, url: string, beacons: number): Promise<void> {
+/**
+ * Six page views. Each sends its errors in one beacon as it's left; a beacon
+ * sent while the page unloads may not show as a request here, so each is
+ * told it's being left (pagehide) while it's still open.
+ */
+async function visit(page: Page, url: string): Promise<void> {
     for (let i = 0; i < 6; i++) {
-        let sent = 0;
-        const all = new Promise<void>((resolve) => {
-            page.on('request', function listener(request) {
-                if (decodeURIComponent(request.url()).includes('/gds/monitoring/js-error') && ++sent === beacons) {
-                    page.off('request', listener);
-                    resolve();
-                }
-            });
-        });
         await page.goto(url);
-        await all;
+        await page.waitForLoadState('load');
+        const sent = page.waitForRequest((request) => request.url().includes('gds-monitoring-js-error'));
+        await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+        await sent;
     }
 }
 
 test('an error a site script throws and a missing script are reported once', async ({ page }) => {
-    await visit(page, throwingPage(), 2);
+    await visit(page, throwingPage());
 
     await expect.poll(() => lines().sort()).toEqual([
         expect.stringMatching(/^gds-monitoring: report js blog 1: TypeError: .+ at plugins\/gds-monitoring\/tests\/e2e\/throws\.js:3$/),
@@ -44,7 +42,7 @@ test('a script on the server that failed to load is not reported', async ({ page
     const url = throwingPage();
     await page.route('**/tests/e2e/throws.js', (route) => route.abort());
 
-    await visit(page, url, 2);
+    await visit(page, url);
 
     await expect.poll(lines).toEqual([
         'gds-monitoring: report js blog 1: missing file at plugins/gds-monitoring/tests/e2e/gone.js',

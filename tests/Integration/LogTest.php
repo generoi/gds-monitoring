@@ -110,4 +110,9 @@ class LogTest extends TestCase
     {
         $this->assertSame(100, mb_strlen(Log::clean(str_repeat('a ', 100))));
     }
+
+    public function test_line_breaks_and_control_characters_become_spaces(): void
+    {
+        $this->assertSame('a b c [31md e?f', Log::clean("a\u{2028}b\u{0085}c\e[31md\u{200B}e\xFFf"));
+    }
 }

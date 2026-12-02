@@ -4,13 +4,19 @@ namespace GeneroWP\Monitoring\Tests\Integration;
 
 use GeneroWP\Monitoring\Checks\JsErrors;
 use GeneroWP\Monitoring\Tests\Support\TestCase;
-use WP_REST_Request;
 
+/**
+ * Without APCu or a persistent object cache, as here, the counts are
+ * transients.
+ */
 class JsErrorsTest extends TestCase
 {
     private const MESSAGE = "TypeError: Cannot read properties of null (reading 'click')";
 
-    private const LINE = "gds-monitoring: report js blog 1: TypeError: Cannot read properties of null (reading 'click') at themes/gds/public/app.js:12";
+    /** A script that is on the server. */
+    private const FILE = '/plugins/gds-monitoring/tests/e2e/throws.js';
+
+    private const LINE = "gds-monitoring: report js blog 1: TypeError: Cannot read properties of null (reading 'click') at plugins/gds-monitoring/tests/e2e/throws.js:12";
 
     public function set_up(): void
     {
@@ -21,7 +27,7 @@ class JsErrorsTest extends TestCase
     }
 
     /**
-     * The errors' transients, by option name.
+     * The counts' transients, by option name.
      *
      * @return array<string,string>
      */
@@ -37,19 +43,44 @@ class JsErrorsTest extends TestCase
         return wp_list_pluck($rows, 'option_value');
     }
 
-    private function send(string $message = self::MESSAGE, string $file = '/app/themes/gds/public/app.js', int $line = 12): int
+    private static function path(string $file = self::FILE): string
     {
-        $request = new WP_REST_Request('POST', '/gds/monitoring/js-error');
-        $request->set_header('content-type', 'application/json');
-        $request->set_body((string) wp_json_encode(['message' => $message, 'file' => $file, 'line' => $line]));
+        return wp_parse_url(content_url(), PHP_URL_PATH).$file;
+    }
 
-        return rest_do_request($request)->get_status();
+    /**
+     * One page view's beacon.
+     *
+     * @param  list<array{0:string,1:string,2:int}>  $errors  message, path, line
+     */
+    private function beacon(array $errors): void
+    {
+        (new JsErrors)->handle((string) wp_json_encode([
+            'errors' => array_map(fn (array $e): array => ['message' => $e[0], 'file' => $e[1], 'line' => $e[2]], $errors),
+        ]));
+    }
+
+    private function send(string $message = self::MESSAGE, ?string $file = null, int $line = 12): void
+    {
+        $this->beacon([[$message, $file ?? self::path(), $line]]);
+    }
+
+    /** Ages every stored count past its window, as if the time had passed. */
+    private function expire(): void
+    {
+        foreach (array_keys($this->stored()) as $name) {
+            if (str_starts_with($name, '_transient_') && ! str_starts_with($name, '_transient_timeout_')) {
+                $value = get_option($name);
+                $value['until'] = time() - 1;
+                update_option($name, $value);
+            }
+        }
     }
 
     public function test_an_error_from_5_page_views_is_reported_once(): void
     {
         for ($i = 0; $i < 10; $i++) {
-            $this->assertSame(204, $this->send());
+            $this->send();
         }
 
         $this->assertSame([self::LINE], $this->lines);
@@ -65,26 +96,32 @@ class JsErrorsTest extends TestCase
         $this->assertSame([], $this->lines);
     }
 
+    public function test_an_error_listed_5_times_in_one_beacon_counts_once(): void
+    {
+        $this->beacon(array_fill(0, 5, [self::MESSAGE, self::path(), 12]));
+
+        $this->assertSame([], $this->lines);
+    }
+
     public function test_page_views_more_than_a_day_apart_do_not_add_up(): void
     {
-        $check = new JsErrors;
-        $now = time();
         for ($i = 0; $i < 4; $i++) {
-            $check->seen(self::MESSAGE, '/app/themes/gds/public/app.js', 12, $now);
+            $this->send();
         }
-        $check->seen(self::MESSAGE, '/app/themes/gds/public/app.js', 12, $now + DAY_IN_SECONDS);
+        $this->expire();
+        $this->send();
 
         $this->assertSame([], $this->lines);
     }
 
     public function test_an_error_still_sent_12_hours_later_is_reported_again(): void
     {
-        $check = new JsErrors;
-        $now = time();
-        foreach ([$now, $now + 12 * HOUR_IN_SECONDS] as $at) {
-            for ($i = 0; $i < 5; $i++) {
-                $check->seen(self::MESSAGE, '/app/themes/gds/public/app.js', 12, $at);
-            }
+        for ($i = 0; $i < 5; $i++) {
+            $this->send();
+        }
+        $this->expire();
+        for ($i = 0; $i < 5; $i++) {
+            $this->send();
         }
 
         $this->assertSame([self::LINE, self::LINE], $this->lines);
@@ -103,7 +140,7 @@ class JsErrorsTest extends TestCase
 
     public function test_a_file_that_is_not_a_script_on_the_site_is_ignored(): void
     {
-        foreach (['/about-us/', 'https://cdn.example/app.js', 'chrome-extension://abc/content.js'] as $file) {
+        foreach (['/about-us/', 'https://cdn.example/app.js', 'chrome-extension://abc/content.js', self::path('/themes/made-up/app.js'), '/app.js'] as $file) {
             for ($i = 0; $i < 5; $i++) {
                 $this->send(self::MESSAGE, $file);
             }
@@ -116,17 +153,49 @@ class JsErrorsTest extends TestCase
     public function test_the_message_is_masked(): void
     {
         for ($i = 0; $i < 5; $i++) {
-            $this->send('Error: no account for jane@example.com', '/wp-content/plugins/shop/cart.js');
+            $this->send("Error: no account for jane@example.com\u{2028}next");
         }
 
-        $this->assertSame(['gds-monitoring: report js blog 1: Error: no account for <email> at plugins/shop/cart.js:12'], $this->lines);
+        $this->assertSame(['gds-monitoring: report js blog 1: Error: no account for <email> next at plugins/gds-monitoring/tests/e2e/throws.js:12'], $this->lines);
+    }
+
+    public function test_after_10_lines_in_12_hours_one_more_says_the_rest_are_not_reported(): void
+    {
+        for ($line = 1; $line <= 12; $line++) {
+            for ($i = 0; $i < 5; $i++) {
+                $this->send(self::MESSAGE, null, $line);
+            }
+        }
+
+        $this->assertCount(11, $this->lines);
+        $this->assertSame('gds-monitoring: report js blog 1: more than 10 errors in 12 h: the rest are not reported', end($this->lines));
+    }
+
+    public function test_errors_first_seen_past_100_an_hour_are_not_counted(): void
+    {
+        for ($line = 1; $line <= JsErrors::MAX_NEW; $line++) {
+            $this->send(self::MESSAGE, null, $line);
+        }
+        for ($i = 0; $i < 5; $i++) {
+            $this->send(self::MESSAGE, null, 999);
+        }
+
+        $this->assertSame([], $this->lines);
+    }
+
+    public function test_a_beacon_that_is_not_errors_is_ignored(): void
+    {
+        foreach (['', 'not json', '{"errors": "x"}', '{"errors": [{"message": 1, "file": []}]}', str_repeat('a', 10000)] as $body) {
+            (new JsErrors)->handle($body);
+        }
+
+        $this->assertSame([], $this->stored());
     }
 
     public function test_a_file_missing_on_the_server_is_reported(): void
     {
-        $content = (string) wp_parse_url(content_url(), PHP_URL_PATH);
         for ($i = 0; $i < 5; $i++) {
-            $this->send(JsErrors::MISSING, $content.'/themes/gds/public/app.1a2b3c.css', 0);
+            $this->send(JsErrors::MISSING, self::path('/themes/gds/public/app.1a2b3c.css'), 0);
         }
 
         $this->assertSame(['gds-monitoring: report js blog 1: missing file at themes/gds/public/app.1a2b3c.css'], $this->lines);
@@ -134,10 +203,9 @@ class JsErrorsTest extends TestCase
 
     public function test_a_file_on_the_server_that_failed_to_load_is_not_reported(): void
     {
-        $content = (string) wp_parse_url(content_url(), PHP_URL_PATH);
-        foreach (['/plugins/gds-monitoring/tests/e2e/throws.js', '/../wp-config.php.js'] as $file) {
+        foreach ([self::FILE, '/plugins/gds-monitoring/tests/e2e/%74hrows.js', '/../wp-config.php.js', "/x.js\0"] as $file) {
             for ($i = 0; $i < 5; $i++) {
-                $this->send(JsErrors::MISSING, $content.$file, 0);
+                $this->send(JsErrors::MISSING, self::path($file), 0);
             }
         }
 
@@ -146,6 +214,6 @@ class JsErrorsTest extends TestCase
 
     public function test_the_script_is_printed_in_the_head(): void
     {
-        $this->assertStringContainsString('gds\/monitoring\/js-error', get_echo('wp_head'));
+        $this->assertStringContainsString(JsErrors::PARAM, get_echo('wp_head'));
     }
 }

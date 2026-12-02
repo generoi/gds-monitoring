@@ -92,12 +92,20 @@ how, as from a tab left open across the update), which can't be read.
 
 ## Errors in visitors' browsers
 
-An inline script, first in every front-end page's head, sends each distinct
-error once per page view (at most 5) with `navigator.sendBeacon` to
-`/wp-json/gds/monitoring/js-error`. The sites' `disable-rest-api.php` leaves
-`gds/` routes open to visitors. No cookie is set, nothing about the visitor is
-kept, and the message is masked like the rest, so it runs without consent, on
-every page view.
+An inline script, first in every front-end page's head, collects a page
+view's distinct errors (at most 5) and sends them in one `navigator.sendBeacon`
+to `/?gds-monitoring-js-error` when the page is hidden or left. The plugin
+answers it as it loads, before other plugins and the theme, so a broken script
+on a busy site costs one light request per page view with errors, not a full
+WordPress boot per error. No cookie is set, nothing about the visitor is kept,
+and the message is masked like the rest, so it runs without consent, on every
+page view.
+
+The counts live in APCu when it's on, else in a persistent object cache
+(Redis), else in transients. The server only counts an error in a script file
+that is there, counts at most 100 errors first seen per hour, and writes at
+most 10 lines per 12 h, then one saying the rest weren't reported, so made-up
+beacons can't fill the store or the log.
 
 Only an error whose script is a same-origin `.js` file is sent. Not sent:
 browser extensions, scripts from other domains (a third-party tag's error

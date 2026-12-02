@@ -76,10 +76,13 @@ final class Log
      * A message from a plugin or mail server, on one line, cut short, with
      * what can echo a submission masked: email addresses, double-quoted
      * values (a CRM quoting a field's value) and numbers of 7 or more digits
-     * (phone numbers). Short codes such as SMTP's "550 5.1.1" stay.
+     * (phone numbers). Short codes such as SMTP's "550 5.1.1" stay. Control
+     * and format characters and Unicode line breaks become spaces too, so a
+     * message can't start a line of its own or style a terminal.
      */
     public static function clean(string $message, int $max = 100): string
     {
+        $message = (string) preg_replace('/[\p{C}\p{Z}]/u', ' ', mb_scrub($message, 'UTF-8'));
         $message = (string) preg_replace(['/\S+@\S+/', '/"[^"]*"|\x{201C}[^\x{201D}]*\x{201D}/u'], ['<email>', '"<value>"'], $message);
         $message = (string) preg_replace_callback(
             '/\+?\d[\d\s().\/-]{4,}\d/',

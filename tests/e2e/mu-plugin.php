@@ -6,9 +6,10 @@
  * feed add-on whose every run fails, as a CRM refusing the entry would.
  */
 // An option per line: requests writing at once (a page's beacons) would
-// write over each other's in a shared one.
+// write over each other's in a shared one. mt_rand(): a beacon is answered
+// before pluggable.php (wp_rand) loads.
 add_filter('gds/monitoring/write', function (bool $write, string $line): bool {
-    add_option('gds_monitoring_e2e_line_'.hrtime(true).wp_rand(), $line, '', false);
+    add_option('gds_monitoring_e2e_line_'.hrtime(true).mt_rand(), $line, '', false);
 
     return $write;
 }, 10, 2);
