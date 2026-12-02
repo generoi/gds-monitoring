@@ -52,10 +52,12 @@ test('a script on the server that failed to load is not reported', async ({ page
     ]);
 });
 
-test('a request the CSP blocked is reported once; a report-only one is not', async ({ page }) => {
+test('a request the CSP blocked is reported once; a report-only one apart', async ({ page }) => {
     await visit(page, testPage('gds_e2e_csp'));
 
-    await expect.poll(lines).toEqual([
+    await expect.poll(() => lines().sort()).toEqual([
         'gds-monitoring: report csp blog 1: img-src blocked https://blocked.invalid',
+        'gds-monitoring: report csp-report-only blog 1: img-src blocked https://allowed.invalid',
+        'gds-monitoring: report csp-report-only blog 1: img-src blocked https://blocked.invalid',
     ]);
 });

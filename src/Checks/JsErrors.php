@@ -75,7 +75,7 @@ final class JsErrors implements Check
 
     /**
      * One page view's beacon: {"errors": [{"message", "file", "line"} or
-     * {"directive", "blocked"}, …]}. Anything else is ignored.
+     * {"directive", "blocked", "reportOnly"?}, …]}. Anything else is ignored.
      */
     public function handle(string $body): void
     {
@@ -86,9 +86,10 @@ final class JsErrors implements Check
             if (is_array($error) && is_string($error['directive'] ?? null) && is_string($error['blocked'] ?? null)) {
                 $directive = substr($error['directive'], 0, 40);
                 $blocked = substr($error['blocked'], 0, 120);
-                if (! isset($seen[$key = $directive.'|'.$blocked])) {
+                $reportOnly = ($error['reportOnly'] ?? false) === true;
+                if (! isset($seen[$key = $directive.'|'.$blocked.'|'.(int) $reportOnly])) {
                     $seen[$key] = true;
-                    $this->blocked($directive, $blocked);
+                    $this->blocked($directive, $blocked, $reportOnly);
                 }
 
                 continue;
@@ -136,18 +137,20 @@ final class JsErrors implements Check
      * Policy: a vendor added in GTM whose pixel or endpoint the policy doesn't
      * list. Only another origin, by its scheme and host: not inline code or
      * eval (an extension's look the same) and not a path, which says nothing
-     * more and could carry anything.
+     * more and could carry anything. A report-only policy's is logged as
+     * `csp-report-only`: nothing was blocked yet, but it will be once the
+     * policy enforces.
      *
      * @param  string  $directive  the one that blocked it, as connect-src
      * @param  string  $blocked  the blocked origin, as https://px.example
      */
-    public function blocked(string $directive, string $blocked): void
+    public function blocked(string $directive, string $blocked, bool $reportOnly = false): void
     {
         if (! preg_match('/^[a-z]+(?:-[a-z]+){0,3}$/', $directive) || ! preg_match('#^https?://[a-z0-9.-]{1,100}(?::\d{1,5})?$#i', $blocked)) {
             return;
         }
 
-        $this->count('csp', $directive.' blocked '.strtolower($blocked));
+        $this->count($reportOnly ? 'csp-report-only' : 'csp', $directive.' blocked '.strtolower($blocked));
     }
 
     /**
@@ -282,9 +285,9 @@ final class JsErrors implements Check
      * in its stack, whose first URL is where it was thrown. A file that fails
      * to load fires its error on its element, without bubbling, so a listener
      * in the capture phase hears it. A request the CSP blocked counts by its
-     * directive and origin; a report-only policy's, inline code and eval
-     * aren't sent, nor what an extension's own script asked for (its file
-     * isn't http).
+     * directive and origin, a report-only policy's marked as such; inline code
+     * and eval aren't sent, nor what an extension's own script asked for (its
+     * file isn't http).
      *
      * The page view's errors (at most PER_PAGE, each once) go in one beacon
      * when the page is hidden or left. As text/plain to the site's own origin,
@@ -328,13 +331,13 @@ final class JsErrors implements Check
                     else if (el === window) add(event.message, event.filename, event.lineno);
                 }, true);
                 d.addEventListener('securitypolicyviolation', function (event) {
-                    var blocked = /^https?:\/\/[^\/?#]+/.exec(event.blockedURI || ''), key;
-                    if (event.disposition !== 'enforce' || !blocked || blocked[0] === origin || !/^(https?:|$)/.test(event.sourceFile || '')) return;
-                    key = event.effectiveDirective + '|' + blocked[0];
+                    var blocked = /^https?:\/\/[^\/?#]+/.exec(event.blockedURI || ''), reportOnly = event.disposition === 'report', key;
+                    if (!blocked || blocked[0] === origin || !/^(https?:|$)/.test(event.sourceFile || '')) return;
+                    key = event.effectiveDirective + '|' + blocked[0] + '|' + reportOnly;
                     if (seen[key] || count >= {$max}) return;
                     seen[key] = true;
                     count++;
-                    queue.push({ directive: event.effectiveDirective, blocked: blocked[0] });
+                    queue.push(reportOnly ? { directive: event.effectiveDirective, blocked: blocked[0], reportOnly: true } : { directive: event.effectiveDirective, blocked: blocked[0] });
                 });
                 window.addEventListener('unhandledrejection', function (event) {
                     var reason = event.reason, at = reason && reason.stack ? String(reason.stack).match(/(https?:\/\/[^\s()]+?):(\d+):\d+/) : null;

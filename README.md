@@ -124,9 +124,10 @@ on the visitor's connection.
 A request the site's Content Security Policy blocked is sent too, as
 `report csp blog 1: connect-src blocked https://px.vendor.example`: a vendor
 added in GTM whose pixel or endpoint the policy doesn't list, which otherwise
-fails silently. Only by directive and origin. Not sent: a report-only policy's
-violations, inline code and eval (an extension's look the same), and what an
-extension's own script asked for.
+fails silently. Only by directive and origin. A report-only policy's violation
+is reported as `report csp-report-only …`: nothing was blocked yet, but it will
+be once the policy enforces. Not sent: inline code and eval (an extension's
+look the same), and what an extension's own script asked for.
 
 The site keeps a count per error (message, file, line) or block (directive,
 origin) for a day. Once one is reported, page views sending it only read for
