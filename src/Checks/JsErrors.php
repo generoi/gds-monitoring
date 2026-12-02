@@ -20,6 +20,10 @@ use GeneroWP\Monitoring\Log;
  * isn't on the server: a cached page naming a bundle the last deploy removed.
  * One that is there failed on the visitor's connection, and is left out.
  *
+ * A request to another origin that the site's Content Security Policy blocked
+ * is reported as `report csp`, by directive and origin: a vendor's pixel or
+ * endpoint added in GTM that the policy doesn't list fails silently otherwise.
+ *
  * The beacon is answered as this plugin loads, before other plugins and the
  * theme, so a broken script on a busy site costs little more than WordPress's
  * core per page view. Nothing is stored in the visitor's browser and nothing
@@ -70,8 +74,8 @@ final class JsErrors implements Check
     }
 
     /**
-     * One page view's beacon: {"errors": [{"message", "file", "line"}, …]}.
-     * Anything else is ignored.
+     * One page view's beacon: {"errors": [{"message", "file", "line"} or
+     * {"directive", "blocked"}, …]}. Anything else is ignored.
      */
     public function handle(string $body): void
     {
@@ -79,6 +83,16 @@ final class JsErrors implements Check
         $errors = is_array($data) && is_array($data['errors'] ?? null) ? array_slice($data['errors'], 0, self::PER_PAGE) : [];
         $seen = [];
         foreach ($errors as $error) {
+            if (is_array($error) && is_string($error['directive'] ?? null) && is_string($error['blocked'] ?? null)) {
+                $directive = substr($error['directive'], 0, 40);
+                $blocked = substr($error['blocked'], 0, 120);
+                if (! isset($seen[$key = $directive.'|'.$blocked])) {
+                    $seen[$key] = true;
+                    $this->blocked($directive, $blocked);
+                }
+
+                continue;
+            }
             if (! is_array($error) || ! is_string($error['message'] ?? null) || ! is_string($error['file'] ?? null)) {
                 continue;
             }
@@ -113,7 +127,36 @@ final class JsErrors implements Check
             return;
         }
 
-        $hash = md5($message.'|'.$file.'|'.$line);
+        $short = (string) preg_replace('#^.*?/(?:app|wp-content)/#', '', $file);
+        $this->count('js', Log::clean($message, 60).' at '.Log::clean($short.($line ? ':'.$line : ''), 60));
+    }
+
+    /**
+     * One page view had a request blocked by the site's Content Security
+     * Policy: a vendor added in GTM whose pixel or endpoint the policy doesn't
+     * list. Only another origin, by its scheme and host: not inline code or
+     * eval (an extension's look the same) and not a path, which says nothing
+     * more and could carry anything.
+     *
+     * @param  string  $directive  the one that blocked it, as connect-src
+     * @param  string  $blocked  the blocked origin, as https://px.example
+     */
+    public function blocked(string $directive, string $blocked): void
+    {
+        if (! preg_match('/^[a-z]+(?:-[a-z]+){0,3}$/', $directive) || ! preg_match('#^https?://[a-z0-9.-]{1,100}(?::\d{1,5})?$#i', $blocked)) {
+            return;
+        }
+
+        $this->count('csp', $directive.' blocked '.strtolower($blocked));
+    }
+
+    /**
+     * Counts one page view of what $text names; at THRESHOLD in a day it's
+     * reported, then not again for 12 h.
+     */
+    private function count(string $source, string $text): void
+    {
+        $hash = md5($source.'|'.$text);
         if (self::get('r:'.$hash) !== false) {
             return;
         }
@@ -128,8 +171,7 @@ final class JsErrors implements Check
 
         $lines = self::incr('lines', Reports::THROTTLE);
         if ($lines <= self::MAX_LINES) {
-            $short = (string) preg_replace('#^.*?/(?:app|wp-content)/#', '', $file);
-            Reports::write('js', Log::clean($message, 60).' at '.Log::clean($short.($line ? ':'.$line : ''), 60), false);
+            Reports::write($source, $text, false);
         } elseif ($lines === self::MAX_LINES + 1) {
             Reports::write('js', sprintf('more than %d errors in 12 h: the rest are not reported', self::MAX_LINES), false);
         }
@@ -239,7 +281,10 @@ final class JsErrors implements Check
      * error thrown by a script file carries its URL; a rejected promise only
      * in its stack, whose first URL is where it was thrown. A file that fails
      * to load fires its error on its element, without bubbling, so a listener
-     * in the capture phase hears it.
+     * in the capture phase hears it. A request the CSP blocked counts by its
+     * directive and origin; a report-only policy's, inline code and eval
+     * aren't sent, nor what an extension's own script asked for (its file
+     * isn't http).
      *
      * The page view's errors (at most PER_PAGE, each once) go in one beacon
      * when the page is hidden or left. As text/plain to the site's own origin,
@@ -282,6 +327,15 @@ final class JsErrors implements Check
                     else if (el && el.tagName === 'LINK' && /stylesheet/i.test(el.rel)) add({$missing}, el.href, 0);
                     else if (el === window) add(event.message, event.filename, event.lineno);
                 }, true);
+                d.addEventListener('securitypolicyviolation', function (event) {
+                    var blocked = /^https?:\/\/[^\/?#]+/.exec(event.blockedURI || ''), key;
+                    if (event.disposition !== 'enforce' || !blocked || blocked[0] === origin || !/^(https?:|$)/.test(event.sourceFile || '')) return;
+                    key = event.effectiveDirective + '|' + blocked[0];
+                    if (seen[key] || count >= {$max}) return;
+                    seen[key] = true;
+                    count++;
+                    queue.push({ directive: event.effectiveDirective, blocked: blocked[0] });
+                });
                 window.addEventListener('unhandledrejection', function (event) {
                     var reason = event.reason, at = reason && reason.stack ? String(reason.stack).match(/(https?:\/\/[^\s()]+?):(\d+):\d+/) : null;
                     if (at) add((reason.name ? reason.name + ': ' : '') + (reason.message || ''), at[1], +at[2]);

@@ -25,7 +25,7 @@ Each is a class in `src/Checks/`.
 | `MailFailures` | `wp_mail_failed`, from any plugin; and Postmark's `postmark_error`, since its plugin replaces `wp_mail()` and never fires `wp_mail_failed` | `report wp_mail blog 2: failed: SMTP Error: The following recipients failed: <email> …` / `report wp_mail blog 2: failed: Postmark API 422: …` |
 | `FeedsNotRun` | Hourly: an active feed with no run recorded for entries 1–24 h old that meet its condition | `report gform blog 2: feed not run form 4 feed 1 (gravityformsmailchimp): 4 of 9 entries in the last 24 h` |
 | `FormSilence` | Hourly: an active form placed on the site, with 10+ entries in 90 days, quiet for 1.5× its longest gap in them, and at least a day | `report gform blog 2: silent form 4: no entry for 40 h, longest gap in 90 days 15 h` |
-| `JsErrors` | An error thrown in visitors' browsers by one of the site's own script files, or a script or stylesheet of its own missing from the server, sent from 5 page views within a day (see [below](#errors-in-visitors-browsers)). The first per error in 12 h | `report js blog 1: TypeError: Cannot read properties of null (reading 'click') at themes/gds/public/app.js:12` |
+| `JsErrors` | An error thrown in visitors' browsers by one of the site's own script files, a script or stylesheet of its own missing from the server, or a request to another origin its CSP blocked, sent from 5 page views within a day (see [below](#errors-in-visitors-browsers)). The first per error in 12 h | `report js blog 1: TypeError: Cannot read properties of null (reading 'click') at themes/gds/public/app.js:12` / `report csp blog 1: img-src blocked https://px.vendor.example` |
 | `Reports` | Another plugin reports a problem only it can see (see below). The first per source in 12 h | `report plm blog 1: Failed to sync recipe: cURL error 28: …` |
 | `Jobs` | Hourly: a job another plugin said it completed (see below) has gone longer than the max age it gave. Watched only once it has completed on the site | `report job blog 1: overdue plm recipes: last completed 30 h ago` |
 | `Heartbeat` | Once a day, so a site that stopped logging can be told from a quiet one | `heartbeat` |
@@ -121,13 +121,17 @@ file isn't on the server (under the content folder or WordPress's own): a
 cached page naming a bundle the last deploy removed. One that is there failed
 on the visitor's connection.
 
-The site keeps a count per error (message, file, line) in a transient of its
-own, for a day. Once an error is reported, page views sending it write nothing
-for 12 h. A script file's name usually carries its build's hash, so an error
-that lasts past a deploy is reported again under the new name.
+A request the site's Content Security Policy blocked is sent too, as
+`report csp blog 1: connect-src blocked https://px.vendor.example`: a vendor
+added in GTM whose pixel or endpoint the policy doesn't list, which otherwise
+fails silently. Only by directive and origin. Not sent: a report-only policy's
+violations, inline code and eval (an extension's look the same), and what an
+extension's own script asked for.
 
-Not covered: a bot could post made-up errors to the route, raising a line and
-leaving a transient per error for a day.
+The site keeps a count per error (message, file, line) or block (directive,
+origin) for a day. Once one is reported, page views sending it only read for
+12 h. A script file's name usually carries its build's hash, so an error that
+lasts past a deploy is reported again under the new name.
 
 ## Reporting from other plugins
 

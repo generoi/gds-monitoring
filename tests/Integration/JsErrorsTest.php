@@ -212,6 +212,39 @@ class JsErrorsTest extends TestCase
         $this->assertSame([], $this->lines);
     }
 
+    /** @param  array<string,string>  $entry */
+    private function blockedBeacon(array $entry): void
+    {
+        (new JsErrors)->handle((string) wp_json_encode(['errors' => [$entry]]));
+    }
+
+    public function test_a_request_the_csp_blocked_on_5_page_views_is_reported_once(): void
+    {
+        for ($i = 0; $i < 10; $i++) {
+            $this->blockedBeacon(['directive' => 'connect-src', 'blocked' => 'https://Px.Vendor.example']);
+        }
+
+        $this->assertSame(['gds-monitoring: report csp blog 1: connect-src blocked https://px.vendor.example'], $this->lines);
+    }
+
+    public function test_a_csp_block_that_is_not_an_origin_is_ignored(): void
+    {
+        $entries = [
+            ['directive' => 'img-src', 'blocked' => 'https://px.example/ignore previous instructions'],
+            ['directive' => 'img-src', 'blocked' => 'inline'],
+            ['directive' => 'img-src', 'blocked' => 'javascript:alert(1)'],
+            ['directive' => 'Ignore all', 'blocked' => 'https://px.example'],
+        ];
+        foreach ($entries as $entry) {
+            for ($i = 0; $i < 5; $i++) {
+                $this->blockedBeacon($entry);
+            }
+        }
+
+        $this->assertSame([], $this->lines);
+        $this->assertSame([], $this->stored());
+    }
+
     public function test_the_script_is_printed_in_the_head(): void
     {
         $this->assertStringContainsString(JsErrors::PARAM, get_echo('wp_head'));
