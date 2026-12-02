@@ -30,6 +30,10 @@ $page = wp_insert_post([
     'post_title' => 'E2E form',
     'post_content' => "[gravityform id=\"{$form}\" title=\"false\" ajax=\"false\"]",
 ]);
-delete_option('gds_monitoring_e2e_lines');
+global $wpdb;
+foreach (['gds_monitoring_e2e_line_', 'gds_monitoring_js_'] as $prefix) {
+    $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->options} WHERE option_name LIKE %s", '%'.$wpdb->esc_like($prefix).'%'));
+}
+wp_cache_flush();
 
 echo wp_json_encode(['form' => $form, 'feed' => $feed, 'page' => get_permalink($page), 'gf' => GFForms::$version]), "\n";
