@@ -212,7 +212,7 @@ class JsErrorsTest extends TestCase
         $this->assertSame([], $this->lines);
     }
 
-    /** @param  array<string,string>  $entry */
+    /** @param  array<string,string|bool>  $entry */
     private function blockedBeacon(array $entry): void
     {
         (new JsErrors)->handle((string) wp_json_encode(['errors' => [$entry]]));
@@ -225,6 +225,19 @@ class JsErrorsTest extends TestCase
         }
 
         $this->assertSame(['gds-monitoring: report csp blog 1: connect-src blocked https://px.vendor.example'], $this->lines);
+    }
+
+    public function test_a_report_only_violation_is_reported_apart_from_a_block(): void
+    {
+        for ($i = 0; $i < 5; $i++) {
+            $this->blockedBeacon(['directive' => 'img-src', 'blocked' => 'https://px.vendor.example', 'reportOnly' => true]);
+            $this->blockedBeacon(['directive' => 'img-src', 'blocked' => 'https://px.vendor.example']);
+        }
+
+        $this->assertSame([
+            'gds-monitoring: report csp-report-only blog 1: img-src blocked https://px.vendor.example',
+            'gds-monitoring: report csp blog 1: img-src blocked https://px.vendor.example',
+        ], $this->lines);
     }
 
     public function test_a_csp_block_that_is_not_an_origin_is_ignored(): void
