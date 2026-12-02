@@ -1,0 +1,346 @@
+<?php
+
+namespace GeneroWP\Monitoring\Checks;
+
+use GeneroWP\Monitoring\Log;
+
+/**
+ * Errors thrown in visitors' browsers by the site's own scripts: a deploy that
+ * broke the theme's bundle, a plugin update whose script throws. A small
+ * inline script sends a page view's errors in one beacon as the page is left;
+ * an error sent from THRESHOLD page views within a day is reported, then not
+ * again for 12 h.
+ *
+ * Only errors in a same-origin .js file that is on the server count. Left
+ * out: browser extensions, scripts from other domains (their errors read only
+ * "Script error."), inline scripts (GTM's custom HTML tags among them), and a
+ * visitor's dropped connection rejecting a fetch().
+ *
+ * A same-origin script or stylesheet that failed to load counts when the file
+ * isn't on the server: a cached page naming a bundle the last deploy removed.
+ * One that is there failed on the visitor's connection, and is left out.
+ *
+ * A request to another origin that the site's Content Security Policy blocked
+ * is reported as `report csp`, by directive and origin: a vendor's pixel or
+ * endpoint added in GTM that the policy doesn't list fails silently otherwise.
+ *
+ * The beacon is answered as this plugin loads, before other plugins and the
+ * theme, so a broken script on a busy site costs little more than WordPress's
+ * core per page view. Nothing is stored in the visitor's browser and nothing
+ * about the visitor is kept.
+ */
+final class JsErrors implements Check
+{
+    /** The query parameter the beacon is posted with, to the site's home. */
+    public const PARAM = 'gds-monitoring-js-error';
+
+    /** The message the script sends for a file that failed to load. */
+    public const MISSING = 'failed to load';
+
+    public const THRESHOLD = 5;
+
+    /** Errors one page view sends at most. */
+    public const PER_PAGE = 5;
+
+    /** A body longer than this is cut, and then isn't JSON. */
+    public const MAX_BODY = 4096;
+
+    /** Errors first seen in an hour that get counted; more are ignored. */
+    public const MAX_NEW = 100;
+
+    /** Lines in 12 h; one more says the rest weren't reported. */
+    public const MAX_LINES = 10;
+
+    /** Transients' prefix, when there's neither APCu nor an object cache. */
+    public const TRANSIENT = 'gds_monitoring_js_';
+
+    public const GROUP = 'gds_monitoring_js';
+
+    public function register(): void
+    {
+        add_action('wp_head', [$this, 'print'], 1);
+
+        if (self::requested()) {
+            $this->handle((string) file_get_contents('php://input', false, null, 0, self::MAX_BODY));
+            status_header(204);
+            header('Cache-Control: no-store');
+            exit;
+        }
+    }
+
+    private static function requested(): bool
+    {
+        return ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_GET[self::PARAM]); // phpcs:ignore WordPress.Security.NonceVerification
+    }
+
+    /**
+     * One page view's beacon: {"errors": [{"message", "file", "line"} or
+     * {"directive", "blocked"}, …]}. Anything else is ignored.
+     */
+    public function handle(string $body): void
+    {
+        $data = json_decode($body, true);
+        $errors = is_array($data) && is_array($data['errors'] ?? null) ? array_slice($data['errors'], 0, self::PER_PAGE) : [];
+        $seen = [];
+        foreach ($errors as $error) {
+            if (is_array($error) && is_string($error['directive'] ?? null) && is_string($error['blocked'] ?? null)) {
+                $directive = substr($error['directive'], 0, 40);
+                $blocked = substr($error['blocked'], 0, 120);
+                if (! isset($seen[$key = $directive.'|'.$blocked])) {
+                    $seen[$key] = true;
+                    $this->blocked($directive, $blocked);
+                }
+
+                continue;
+            }
+            if (! is_array($error) || ! is_string($error['message'] ?? null) || ! is_string($error['file'] ?? null)) {
+                continue;
+            }
+            $message = mb_substr($error['message'], 0, 300);
+            $file = substr($error['file'], 0, 500);
+            $line = is_int($error['line'] ?? null) ? max(0, $error['line']) : 0;
+            // A page view counts once per error, however often it's listed.
+            if (! isset($seen[$key = $message.'|'.$file.'|'.$line])) {
+                $seen[$key] = true;
+                $this->seen($message, $file, $line);
+            }
+        }
+    }
+
+    /**
+     * One page view sent this error. Once it's reported, page views sending
+     * it in the next 12 h only read; a new error is counted only while fewer
+     * than MAX_NEW have been first seen this hour, so made-up ones can't fill
+     * the store.
+     *
+     * @param  string  $file  the script's path on the site, as /app/themes/x/app.js
+     */
+    public function seen(string $message, string $file, int $line): void
+    {
+        $file = rawurldecode($file);
+        if ($message === self::MISSING) {
+            if (! preg_match('#^/[^?\#]*\.(?:js|css)$#', $file) || self::onServer($file) !== false) {
+                return;
+            }
+            $message = 'missing file';
+        } elseif (trim($message) === '' || ! preg_match('#^/[^?\#]*\.js$#', $file) || self::onServer($file) !== true) {
+            return;
+        }
+
+        $short = (string) preg_replace('#^.*?/(?:app|wp-content)/#', '', $file);
+        $this->count('js', Log::clean($message, 60).' at '.Log::clean($short.($line ? ':'.$line : ''), 60));
+    }
+
+    /**
+     * One page view had a request blocked by the site's Content Security
+     * Policy: a vendor added in GTM whose pixel or endpoint the policy doesn't
+     * list. Only another origin, by its scheme and host: not inline code or
+     * eval (an extension's look the same) and not a path, which says nothing
+     * more and could carry anything.
+     *
+     * @param  string  $directive  the one that blocked it, as connect-src
+     * @param  string  $blocked  the blocked origin, as https://px.example
+     */
+    public function blocked(string $directive, string $blocked): void
+    {
+        if (! preg_match('/^[a-z]+(?:-[a-z]+){0,3}$/', $directive) || ! preg_match('#^https?://[a-z0-9.-]{1,100}(?::\d{1,5})?$#i', $blocked)) {
+            return;
+        }
+
+        $this->count('csp', $directive.' blocked '.strtolower($blocked));
+    }
+
+    /**
+     * Counts one page view of what $text names; at THRESHOLD in a day it's
+     * reported, then not again for 12 h.
+     */
+    private function count(string $source, string $text): void
+    {
+        $hash = md5($source.'|'.$text);
+        if (self::get('r:'.$hash) !== false) {
+            return;
+        }
+        if (self::get('c:'.$hash) === false && self::incr('new:'.gmdate('YmdH'), HOUR_IN_SECONDS) > self::MAX_NEW) {
+            return;
+        }
+        // Only the beacon that adds the reported mark writes the line, however
+        // many reach the threshold at once.
+        if (self::incr('c:'.$hash, DAY_IN_SECONDS) < self::THRESHOLD || ! self::add('r:'.$hash, Reports::THROTTLE)) {
+            return;
+        }
+
+        $lines = self::incr('lines', Reports::THROTTLE);
+        if ($lines <= self::MAX_LINES) {
+            Reports::write($source, $text, false);
+        } elseif ($lines === self::MAX_LINES + 1) {
+            Reports::write('js', sprintf('more than %d errors in 12 h: the rest are not reported', self::MAX_LINES), false);
+        }
+    }
+
+    /**
+     * Whether a URL path is a file on the server, under the content folder
+     * (web/app on Bedrock), wp-includes or wp-admin; null when it's under none
+     * of them, or names a parent folder, so it can't be told.
+     */
+    public static function onServer(string $path): ?bool
+    {
+        if (str_contains($path, "\0") || preg_match('#(?:^|/)\.\.(?:/|$)#', $path)) {
+            return null;
+        }
+        $roots = [
+            untrailingslashit((string) wp_parse_url(content_url(), PHP_URL_PATH)).'/' => WP_CONTENT_DIR,
+            untrailingslashit((string) wp_parse_url(includes_url(), PHP_URL_PATH)).'/' => ABSPATH.'wp-includes',
+            untrailingslashit((string) wp_parse_url(site_url('wp-admin/'), PHP_URL_PATH)).'/' => ABSPATH.'wp-admin',
+        ];
+        foreach ($roots as $prefix => $dir) {
+            if (str_starts_with($path, $prefix)) {
+                return is_file($dir.'/'.substr($path, strlen($prefix)));
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The counts live in APCu when it's on (atomic, no database), else in a
+     * persistent object cache such as Redis (atomic where its drop-in's
+     * increment is), else in transients, where a burst can lose a count.
+     */
+    private static function apcu(): bool
+    {
+        return function_exists('apcu_enabled') && apcu_enabled();
+    }
+
+    /** APCu is shared by every site on the server, a network's too. */
+    private static function apcuKey(string $key): string
+    {
+        return 'gds_monitoring_js:'.md5(home_url()).':'.$key;
+    }
+
+    private static function get(string $key): mixed
+    {
+        if (self::apcu()) {
+            $value = apcu_fetch(self::apcuKey($key), $found);
+
+            return $found ? $value : false;
+        }
+        if (wp_using_ext_object_cache()) {
+            return wp_cache_get($key, self::GROUP);
+        }
+        $value = get_transient(self::TRANSIENT.$key);
+
+        return is_array($value) && $value['until'] <= time() ? false : $value;
+    }
+
+    /** Adds the key unless it's there: whether this call added it. */
+    private static function add(string $key, int $ttl): bool
+    {
+        if (self::apcu()) {
+            return apcu_add(self::apcuKey($key), 1, $ttl);
+        }
+        if (wp_using_ext_object_cache()) {
+            return wp_cache_add($key, 1, self::GROUP, $ttl);
+        }
+        if (self::get($key) !== false) {
+            return false;
+        }
+
+        return set_transient(self::TRANSIENT.$key, ['n' => 1, 'until' => time() + $ttl], $ttl);
+    }
+
+    /**
+     * Counts one more, in a window of $ttl from the first: the new count, 0
+     * when the store failed.
+     */
+    private static function incr(string $key, int $ttl): int
+    {
+        if (self::apcu()) {
+            apcu_add(self::apcuKey($key), 0, $ttl);
+
+            return (int) apcu_inc(self::apcuKey($key));
+        }
+        if (wp_using_ext_object_cache()) {
+            wp_cache_add($key, 0, self::GROUP, $ttl);
+
+            return (int) wp_cache_incr($key, 1, self::GROUP);
+        }
+        $value = self::get($key);
+        $value = is_array($value) ? ['n' => $value['n'] + 1, 'until' => $value['until']] : ['n' => 1, 'until' => time() + $ttl];
+        set_transient(self::TRANSIENT.$key, $value, max(1, $value['until'] - time()));
+
+        return $value['n'];
+    }
+
+    public function print(): void
+    {
+        wp_print_inline_script_tag($this->script());
+    }
+
+    /**
+     * First in the head, so it hears errors from every script after it. An
+     * error thrown by a script file carries its URL; a rejected promise only
+     * in its stack, whose first URL is where it was thrown. A file that fails
+     * to load fires its error on its element, without bubbling, so a listener
+     * in the capture phase hears it. A request the CSP blocked counts by its
+     * directive and origin; a report-only policy's, inline code and eval
+     * aren't sent, nor what an extension's own script asked for (its file
+     * isn't http).
+     *
+     * The page view's errors (at most PER_PAGE, each once) go in one beacon
+     * when the page is hidden or left. As text/plain to the site's own origin,
+     * so no browser asks first (CORS preflight).
+     */
+    private function script(): string
+    {
+        $url = wp_json_encode(wp_parse_url(home_url('/'), PHP_URL_PATH).'?'.self::PARAM);
+        $missing = wp_json_encode(self::MISSING);
+        $max = self::PER_PAGE;
+
+        return <<<JS
+            (function () {
+                if (!navigator.sendBeacon || !window.JSON || window.gdsMonitoringErrors) return;
+                window.gdsMonitoringErrors = true;
+                var d = document, origin = location.origin, queue = [], seen = {}, count = 0;
+                var noise = /Failed to fetch|NetworkError|Load failed|AbortError|ResizeObserver loop/i;
+                var add = function (message, file, line) {
+                    message = String(message || '').replace(/^Uncaught /, '').slice(0, 300);
+                    if (!message || noise.test(message) || !file || file.indexOf(origin + '/') !== 0) return;
+                    var path = file.slice(origin.length).split(/[?#]/)[0];
+                    var key = message + '|' + path + '|' + line;
+                    if (!(message === {$missing} ? /\.(?:js|css)$/ : /\.js$/).test(path) || seen[key] || count >= {$max}) return;
+                    seen[key] = true;
+                    count++;
+                    queue.push({ message: message, file: path, line: line || 0 });
+                };
+                var flush = function () {
+                    if (!queue.length) return;
+                    navigator.sendBeacon({$url}, new Blob([JSON.stringify({ errors: queue })], { type: 'text/plain' }));
+                    queue = [];
+                };
+                d.addEventListener('visibilitychange', function () {
+                    if (d.visibilityState === 'hidden') flush();
+                });
+                window.addEventListener('pagehide', flush);
+                window.addEventListener('error', function (event) {
+                    var el = event.target;
+                    if (el && el.tagName === 'SCRIPT') add({$missing}, el.src, 0);
+                    else if (el && el.tagName === 'LINK' && /stylesheet/i.test(el.rel)) add({$missing}, el.href, 0);
+                    else if (el === window) add(event.message, event.filename, event.lineno);
+                }, true);
+                d.addEventListener('securitypolicyviolation', function (event) {
+                    var blocked = /^https?:\/\/[^\/?#]+/.exec(event.blockedURI || ''), key;
+                    if (event.disposition !== 'enforce' || !blocked || blocked[0] === origin || !/^(https?:|$)/.test(event.sourceFile || '')) return;
+                    key = event.effectiveDirective + '|' + blocked[0];
+                    if (seen[key] || count >= {$max}) return;
+                    seen[key] = true;
+                    count++;
+                    queue.push({ directive: event.effectiveDirective, blocked: blocked[0] });
+                });
+                window.addEventListener('unhandledrejection', function (event) {
+                    var reason = event.reason, at = reason && reason.stack ? String(reason.stack).match(/(https?:\/\/[^\s()]+?):(\d+):\d+/) : null;
+                    if (at) add((reason.name ? reason.name + ': ' : '') + (reason.message || ''), at[1], +at[2]);
+                });
+            })();
+            JS;
+    }
+}

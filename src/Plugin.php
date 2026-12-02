@@ -9,6 +9,7 @@ use GeneroWP\Monitoring\Checks\FormRefusals;
 use GeneroWP\Monitoring\Checks\FormSilence;
 use GeneroWP\Monitoring\Checks\Heartbeat;
 use GeneroWP\Monitoring\Checks\Jobs;
+use GeneroWP\Monitoring\Checks\JsErrors;
 use GeneroWP\Monitoring\Checks\MailFailures;
 use GeneroWP\Monitoring\Checks\Reports;
 use GeneroWP\Monitoring\Checks\Scheduled;
@@ -30,6 +31,7 @@ final class Plugin
             new MailFailures,
             new FeedsNotRun,
             new FormSilence,
+            new JsErrors,
             new Reports,
             new Jobs,
             new Heartbeat,

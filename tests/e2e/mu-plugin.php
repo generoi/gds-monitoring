@@ -5,10 +5,11 @@
  * gds-monitoring's lines in an option the Playwright tests read, and adds a
  * feed add-on whose every run fails, as a CRM refusing the entry would.
  */
+// An option per line: requests writing at once (a page's beacons) would
+// write over each other's in a shared one. mt_rand(): a beacon is answered
+// before pluggable.php (wp_rand) loads.
 add_filter('gds/monitoring/write', function (bool $write, string $line): bool {
-    $lines = get_option('gds_monitoring_e2e_lines', []);
-    $lines[] = $line;
-    update_option('gds_monitoring_e2e_lines', $lines, false);
+    add_option('gds_monitoring_e2e_line_'.hrtime(true).mt_rand(), $line, '', false);
 
     return $write;
 }, 10, 2);
@@ -19,6 +20,32 @@ add_filter('nonce_life', function ($life, $action = '') {
 
     return $short && str_starts_with((string) $action, 'gform_file_upload_') ? $short : $life;
 }, 10, 2);
+
+// With ?gds_e2e_throw, a script file that throws, an inline one, and a
+// script that isn't on the server.
+add_action('wp_enqueue_scripts', function (): void {
+    if (! isset($_GET['gds_e2e_throw'])) {
+        return;
+    }
+    wp_enqueue_script('gds-e2e-gone', plugins_url('gds-monitoring/tests/e2e/gone.js'), [], null, true);
+    wp_enqueue_script('gds-e2e-throws', plugins_url('gds-monitoring/tests/e2e/throws.js'), [], null, true);
+    wp_add_inline_script('gds-e2e-throws', 'window.addEventListener("load", function () { null.inline(); });');
+});
+
+// With ?gds_e2e_csp, an image the policy blocks, and one only a report-only
+// policy would. .invalid: the browser blocks the first before any request,
+// and the second fails to resolve.
+add_action('send_headers', function (): void {
+    if (isset($_GET['gds_e2e_csp'])) {
+        header("Content-Security-Policy: img-src 'self' https://allowed.invalid");
+        header("Content-Security-Policy-Report-Only: img-src 'self'");
+    }
+});
+add_action('wp_footer', function (): void {
+    if (isset($_GET['gds_e2e_csp'])) {
+        echo '<img src="https://blocked.invalid/px.gif" alt=""><img src="https://allowed.invalid/px.gif" alt="">';
+    }
+});
 
 add_action('gform_loaded', function (): void {
     GFForms::include_feed_addon_framework();

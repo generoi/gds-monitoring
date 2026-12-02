@@ -19,7 +19,7 @@ export function setup(...args: string[]): Setup {
 
 /** The lines gds-monitoring wrote since setup(). */
 export function lines(): string[] {
-    return JSON.parse(wp('eval', 'echo wp_json_encode(array_values(get_option("gds_monitoring_e2e_lines", [])));'));
+    return JSON.parse(wp('eval', `global $wpdb; echo wp_json_encode($wpdb->get_col($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name LIKE %s ORDER BY option_id", $wpdb->esc_like("gds_monitoring_e2e_line_")."%")));`));
 }
 
 /** The status of the form's latest entry. */
