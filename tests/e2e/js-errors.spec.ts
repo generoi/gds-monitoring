@@ -61,3 +61,23 @@ test('a request the CSP blocked is reported once; a report-only one apart', asyn
         'gds-monitoring: report csp-report-only blog 1: img-src blocked https://blocked.invalid',
     ]);
 });
+
+test('an older browser without Object.hasOwn sends no beacons', async ({ page }) => {
+    const url = throwingPage();
+    let beacons = 0;
+    page.on('request', (request) => {
+        if (request.url().includes('gds-monitoring-js-error')) beacons++;
+    });
+    await page.addInitScript(() => {
+        delete (Object as { hasOwn?: unknown }).hasOwn;
+    });
+
+    for (let i = 0; i < 6; i++) {
+        await page.goto(url);
+        await page.waitForLoadState('load');
+        await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+    }
+
+    expect(beacons).toBe(0);
+    expect(lines()).toEqual([]);
+});
