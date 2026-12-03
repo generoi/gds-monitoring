@@ -16,6 +16,19 @@ class LogTest extends TestCase
         $this->assertSame('Bad value "<value>"', Log::clean("Bad value \u{201C}Jane\u{201D}"));
     }
 
+    public function test_a_quoted_package_name_stays(): void
+    {
+        $this->assertSame(
+            "TypeError: The specifier \u{201C}@wordpress/interactivity\u{201D} was a bare specifier",
+            Log::clean("TypeError: The specifier \u{201C}@wordpress/interactivity\u{201D} was a bare specifier", 200)
+        );
+        $this->assertSame(
+            'Failed to resolve module specifier "@wordpress/interactivity".',
+            Log::clean('Failed to resolve module specifier "@wordpress/interactivity".', 200)
+        );
+        $this->assertSame('no account for "<value>"', Log::clean('no account for "jane@example.com"'));
+    }
+
     public function test_codes_sizes_and_plain_text_stay(): void
     {
         $this->assertSame(
