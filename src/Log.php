@@ -87,7 +87,7 @@ final class Log
         $message = (string) preg_replace('/[\p{C}\p{Z}]/u', ' ', mb_scrub($message, 'UTF-8'));
         $package = '@[a-z0-9._-]+\/[a-z0-9._\/-]+';
         $message = (string) preg_replace(
-            ['/[^\s"\x{201C}\x{201D}]+@[^\s"\x{201C}\x{201D}]+/u','/"(?!'.$package.'")[^"]*"|\x{201C}(?!'.$package.'\x{201D})[^\x{201D}]*\x{201D}/u'],
+            ['/[^\s"\x{201C}\x{201D}]+@[^\s"\x{201C}\x{201D}]+/u', '/"(?!'.$package.'")[^"]*"|\x{201C}(?!'.$package.'\x{201D})[^\x{201D}]*\x{201D}/u'],
             ['<email>', '"<value>"'],
             $message
         );
