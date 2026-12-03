@@ -12,9 +12,11 @@ use GeneroWP\Monitoring\Log;
  * again for 12 h.
  *
  * Only errors in a same-origin .js file that is on the server count. Left
- * out: browser extensions, scripts from other domains (their errors read only
- * "Script error."), inline scripts (GTM's custom HTML tags among them), and a
- * visitor's dropped connection rejecting a fetch().
+ * out: browsers older than the site's build target (missing Object.hasOwn:
+ * before Safari 15.4, Chrome 93, Firefox 92), browser extensions, scripts from
+ * other domains (their errors read only "Script error."), inline scripts
+ * (GTM's custom HTML tags among them), and a visitor's dropped connection
+ * rejecting a fetch().
  *
  * A same-origin script or stylesheet that failed to load counts when the file
  * isn't on the server: a cached page naming a bundle the last deploy removed.
@@ -301,7 +303,7 @@ final class JsErrors implements Check
 
         return <<<JS
             (function () {
-                if (!navigator.sendBeacon || !window.JSON || window.gdsMonitoringErrors) return;
+                if (!Object.hasOwn || !navigator.sendBeacon || !window.JSON || window.gdsMonitoringErrors) return;
                 window.gdsMonitoringErrors = true;
                 var d = document, origin = location.origin, queue = [], seen = {}, count = 0;
                 var noise = /Failed to fetch|NetworkError|Load failed|AbortError|ResizeObserver loop/i;

@@ -260,6 +260,9 @@ class JsErrorsTest extends TestCase
 
     public function test_the_script_is_printed_in_the_head(): void
     {
-        $this->assertStringContainsString(JsErrors::PARAM, get_echo('wp_head'));
+        $head = get_echo('wp_head');
+
+        $this->assertStringContainsString(JsErrors::PARAM, $head);
+        $this->assertStringContainsString('!Object.hasOwn', $head);
     }
 }

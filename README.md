@@ -108,12 +108,13 @@ most 10 lines per 12 h, then one saying the rest weren't reported, so made-up
 beacons can't fill the store or the log.
 
 Only an error whose script is a same-origin `.js` file is sent. Not sent:
-browser extensions, scripts from other domains (a third-party tag's error
-reads only "Script error." and isn't ours to fix), inline scripts (GTM's
-custom HTML tags among them, and extensions that inject theirs: the browser
-names the page as the file for both), and fetches rejected by the visitor's
-dropped connection (`Failed to fetch`, `NetworkError`, `Load failed`,
-`AbortError`).
+browsers older than the site's build target (without `Object.hasOwn`, i.e.
+before Safari 15.4, Chrome 93 and Firefox 92), browser extensions, scripts from
+other domains (a third-party tag's error reads only "Script error." and isn't
+ours to fix), inline scripts (GTM's custom HTML tags among them, and extensions
+that inject theirs: the browser names the page as the file for both), and
+fetches rejected by the visitor's dropped connection (`Failed to fetch`,
+`NetworkError`, `Load failed`, `AbortError`).
 
 A same-origin script or stylesheet that fails to load is sent too, and
 reported as `missing file at themes/gds/public/app.1a2b3c.js` only when the
