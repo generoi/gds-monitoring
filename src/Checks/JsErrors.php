@@ -152,15 +152,23 @@ final class JsErrors implements Check
             return;
         }
 
-        $this->count($reportOnly ? 'csp-report-only' : 'csp', $directive.' blocked '.strtolower($blocked));
+        // Google Ads pings the visitor's country TLD (google.com.ua, google.co.uk, …)
+        // for conversion pixels; sites can't list all ~190 ccTLDs in CSP.
+        $ignored = in_array($directive, ['img-src', 'connect-src'], true)
+            && (bool) preg_match('#^https?://(?:www\.)?google\.(?:[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})(?::\d{1,5})?$#i', $blocked);
+
+        $this->count($reportOnly ? 'csp-report-only' : 'csp', $directive.' blocked '.strtolower($blocked), $ignored);
     }
 
     /**
      * Counts one page view of what $text names; at THRESHOLD in a day it's
      * reported, then not again for 12 h.
      */
-    private function count(string $source, string $text): void
+    private function count(string $source, string $text, bool $ignored = false): void
     {
+        if (apply_filters('gds/monitoring/js_ignore', $ignored, $source, $text)) {
+            return;
+        }
         $hash = md5($source.'|'.$text);
         if (self::get('r:'.$hash) !== false) {
             return;
