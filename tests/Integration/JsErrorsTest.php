@@ -287,6 +287,23 @@ class JsErrorsTest extends TestCase
         ], $this->lines);
     }
 
+    public function test_csp_ignore_filter_can_opt_out_or_ignore_extra_origins(): void
+    {
+        $filter = static fn (bool $ignored, string $directive, string $blocked): bool => $blocked === 'https://noise.example';
+        add_filter('gds/monitoring/csp_ignore', $filter, 10, 3);
+
+        try {
+            for ($i = 0; $i < 5; $i++) {
+                $this->blockedBeacon(['directive' => 'img-src', 'blocked' => 'https://google.com.ua']);
+                $this->blockedBeacon(['directive' => 'img-src', 'blocked' => 'https://noise.example']);
+            }
+        } finally {
+            remove_filter('gds/monitoring/csp_ignore', $filter, 10);
+        }
+
+        $this->assertSame(['gds-monitoring: report csp blog 1: img-src blocked https://google.com.ua'], $this->lines);
+    }
+
     public function test_the_script_is_printed_in_the_head(): void
     {
         $head = get_echo('wp_head');
