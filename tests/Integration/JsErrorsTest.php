@@ -258,6 +258,35 @@ class JsErrorsTest extends TestCase
         $this->assertSame([], $this->stored());
     }
 
+    public function test_google_country_tld_img_and_connect_blocks_are_ignored(): void
+    {
+        $ignored = [
+            ['directive' => 'img-src', 'blocked' => 'https://google.com.ua', 'reportOnly' => true],
+            ['directive' => 'img-src', 'blocked' => 'https://www.google.co.uk'],
+            ['directive' => 'connect-src', 'blocked' => 'https://www.google.fi'],
+            ['directive' => 'connect-src', 'blocked' => 'https://google.de'],
+        ];
+        foreach ($ignored as $entry) {
+            for ($i = 0; $i < 5; $i++) {
+                $this->blockedBeacon($entry);
+            }
+        }
+
+        $this->assertSame([], $this->lines);
+        $this->assertSame([], $this->stored());
+
+        // google.com itself and non-pixel directives (e.g. script-src) are still reported.
+        for ($i = 0; $i < 5; $i++) {
+            $this->blockedBeacon(['directive' => 'img-src', 'blocked' => 'https://www.google.com']);
+            $this->blockedBeacon(['directive' => 'script-src', 'blocked' => 'https://google.com.ua']);
+        }
+
+        $this->assertSame([
+            'gds-monitoring: report csp blog 1: img-src blocked https://www.google.com',
+            'gds-monitoring: report csp blog 1: script-src blocked https://google.com.ua',
+        ], $this->lines);
+    }
+
     public function test_the_script_is_printed_in_the_head(): void
     {
         $head = get_echo('wp_head');

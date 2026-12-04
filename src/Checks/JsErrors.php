@@ -152,6 +152,14 @@ final class JsErrors implements Check
             return;
         }
 
+        // Google Ads pings the visitor's country TLD (google.com.ua, google.co.uk, …)
+        // for conversion pixels; sites can't list all ~190 ccTLDs in CSP.
+        if (in_array($directive, ['img-src', 'connect-src'], true)
+            && preg_match('#^https?://(?:www\.)?google\.(?:[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})(?::\d{1,5})?$#i', $blocked)
+        ) {
+            return;
+        }
+
         $this->count($reportOnly ? 'csp-report-only' : 'csp', $directive.' blocked '.strtolower($blocked));
     }
 
