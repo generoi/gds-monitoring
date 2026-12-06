@@ -76,11 +76,36 @@ final class JsErrors implements Check
     }
 
     /**
+     * Ignore beacons from search crawlers/spiders (non-standard renderers) and
+     * plain-HTTP requests on an HTTPS site (where an HTTPS CSP is mismatched).
+     */
+    private static function ignoredRequest(): bool
+    {
+        $ua = (string) ($_SERVER['HTTP_USER_AGENT'] ?? '');
+        if ($ua !== '' && preg_match('/bot|crawl|spider|slurp|lighthouse/i', $ua)) {
+            return true;
+        }
+
+        if (str_starts_with(home_url(), 'https://')) {
+            $referer = (string) ($_SERVER['HTTP_REFERER'] ?? '');
+            if (! is_ssl() || str_starts_with($referer, 'http://')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * One page view's beacon: {"errors": [{"message", "file", "line"} or
      * {"directive", "blocked", "reportOnly"?}, …]}. Anything else is ignored.
      */
     public function handle(string $body): void
     {
+        if (self::ignoredRequest()) {
+            return;
+        }
+
         $data = json_decode($body, true);
         $errors = is_array($data) && is_array($data['errors'] ?? null) ? array_slice($data['errors'], 0, self::PER_PAGE) : [];
         $seen = [];
