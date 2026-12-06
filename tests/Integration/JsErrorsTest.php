@@ -304,6 +304,82 @@ class JsErrorsTest extends TestCase
         $this->assertSame(['gds-monitoring: report csp blog 1: img-src blocked https://google.com.ua'], $this->lines);
     }
 
+    public function test_crawler_beacons_are_ignored(): void
+    {
+        $prev = $_SERVER['HTTP_USER_AGENT'] ?? null;
+
+        try {
+            foreach (['Mozilla/5.0 (compatible; Baiduspider-render/2.0; +http://www.baidu.com/search/spider.html)', 'Googlebot/2.1', 'Bytespider'] as $ua) {
+                $_SERVER['HTTP_USER_AGENT'] = $ua;
+                for ($i = 0; $i < 5; $i++) {
+                    $this->blockedBeacon(['directive' => 'font-src', 'blocked' => 'https://fonts.gstatic.com', 'reportOnly' => true]);
+                }
+            }
+
+            $this->assertSame([], $this->lines);
+            $this->assertSame([], $this->stored());
+
+            $_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36';
+            for ($i = 0; $i < 5; $i++) {
+                $this->blockedBeacon(['directive' => 'font-src', 'blocked' => 'https://fonts.gstatic.com', 'reportOnly' => true]);
+            }
+
+            $this->assertSame(['gds-monitoring: report csp-report-only blog 1: font-src blocked https://fonts.gstatic.com'], $this->lines);
+        } finally {
+            if ($prev === null) {
+                unset($_SERVER['HTTP_USER_AGENT']);
+            } else {
+                $_SERVER['HTTP_USER_AGENT'] = $prev;
+            }
+        }
+    }
+
+    public function test_plain_http_beacons_on_https_site_are_ignored(): void
+    {
+        $httpsHome = static fn (): string => 'https://example.org';
+        $prevHttps = $_SERVER['HTTPS'] ?? null;
+        $prevReferer = $_SERVER['HTTP_REFERER'] ?? null;
+        add_filter('home_url', $httpsHome);
+
+        try {
+            // Non-SSL request on an HTTPS site.
+            unset($_SERVER['HTTPS'], $_SERVER['HTTP_REFERER']);
+            for ($i = 0; $i < 5; $i++) {
+                $this->blockedBeacon(['directive' => 'font-src', 'blocked' => 'https://fonts.gstatic.com', 'reportOnly' => true]);
+            }
+
+            // SSL request with an http:// referer.
+            $_SERVER['HTTPS'] = 'on';
+            $_SERVER['HTTP_REFERER'] = 'http://example.org/page/';
+            for ($i = 0; $i < 5; $i++) {
+                $this->blockedBeacon(['directive' => 'font-src', 'blocked' => 'https://fonts.gstatic.com', 'reportOnly' => true]);
+            }
+
+            $this->assertSame([], $this->lines);
+            $this->assertSame([], $this->stored());
+
+            // SSL request with an https:// referer is still reported.
+            $_SERVER['HTTP_REFERER'] = 'https://example.org/page/';
+            for ($i = 0; $i < 5; $i++) {
+                $this->blockedBeacon(['directive' => 'font-src', 'blocked' => 'https://fonts.gstatic.com', 'reportOnly' => true]);
+            }
+
+            $this->assertSame(['gds-monitoring: report csp-report-only blog 1: font-src blocked https://fonts.gstatic.com'], $this->lines);
+        } finally {
+            remove_filter('home_url', $httpsHome);
+            if ($prevHttps === null) {
+                unset($_SERVER['HTTPS']);
+            } else {
+                $_SERVER['HTTPS'] = $prevHttps;
+            }
+            if ($prevReferer === null) {
+                unset($_SERVER['HTTP_REFERER']);
+            } else {
+                $_SERVER['HTTP_REFERER'] = $prevReferer;
+            }
+        }
+    }
+
     public function test_the_script_is_printed_in_the_head(): void
     {
         $head = get_echo('wp_head');
