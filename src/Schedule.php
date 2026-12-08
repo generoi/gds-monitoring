@@ -2,6 +2,7 @@
 
 namespace GeneroWP\Monitoring;
 
+use GeneroWP\Monitoring\Checks\Reports;
 use GeneroWP\Monitoring\Checks\Scheduled;
 
 /**
@@ -35,7 +36,7 @@ final class Schedule
     {
         foreach ($this->checks as $check) {
             if (! $check->perSite()) {
-                $check->run($now);
+                $this->runCheck($check, $now);
             }
         }
 
@@ -47,14 +48,31 @@ final class Schedule
             if (is_multisite()) {
                 switch_to_blog($site);
             }
-            foreach ($this->checks as $check) {
-                if ($check->perSite()) {
-                    $check->run($now);
+            try {
+                foreach ($this->checks as $check) {
+                    if ($check->perSite()) {
+                        $this->runCheck($check, $now);
+                    }
+                }
+            } finally {
+                if (is_multisite()) {
+                    restore_current_blog();
                 }
             }
-            if (is_multisite()) {
-                restore_current_blog();
-            }
+        }
+    }
+
+    private function runCheck(Scheduled $check, int $now): void
+    {
+        try {
+            $check->run($now);
+        } catch (\Throwable $e) {
+            Reports::write(
+                'monitoring',
+                sprintf('%s failed: %s', $check::class, Log::clean($e->getMessage())),
+                'check-'.$check::class,
+                $now
+            );
         }
     }
 }

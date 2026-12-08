@@ -54,25 +54,127 @@ final class FeedsNotRun implements Scheduled
             update_option(self::SEEN, $seen, false);
         }
 
+        $addons = [];
+        /** @var array<int,list<array{array<string,mixed>,\GFFeedAddOn}>> $byForm */
+        $byForm = [];
         foreach ($feeds as $feed) {
-            $addon = \GFAddOn::get_addon_by_slug((string) $feed['addon_slug']);
-            $form = \GFAPI::get_form((int) $feed['form_id']);
-            if (! $addon instanceof \GFFeedAddOn || ! Site::active($addon->get_path()) || ! is_array($form) || empty($form['is_active'])) {
+            $slug = (string) $feed['addon_slug'];
+            if (! array_key_exists($slug, $addons)) {
+                $addon = \GFAddOn::get_addon_by_slug($slug);
+                $addons[$slug] = $addon instanceof \GFFeedAddOn && Site::active($addon->get_path()) ? $addon : null;
+            }
+            if ($addons[$slug] === null) {
+                continue;
+            }
+            $byForm[(int) $feed['form_id']][] = [$feed, $addons[$slug]];
+        }
+
+        foreach ($byForm as $formId => $formFeeds) {
+            $form = \GFAPI::get_form($formId);
+            if (! is_array($form) || empty($form['is_active']) || ! empty($form['is_trash'])) {
                 continue;
             }
 
-            [$missed, $due] = $this->missed($feed, $form, $addon, $now, $seen[(int) $feed['id']]);
-            if ($missed > 0) {
-                Reports::write('gform', sprintf(
-                    'feed not run form %d feed %d (%s): %d of %d entries in the last 24 h',
-                    (int) $form['id'],
-                    (int) $feed['id'],
-                    (string) $feed['addon_slug'],
-                    $missed,
-                    $due
-                ), 'feed-'.$feed['id'], $now);
+            $minSince = min(array_map(static fn (array $item): int => $seen[(int) $item[0]['id']], $formFeeds));
+            $candidates = $this->candidates($formId, $now, $minSince);
+            if (! $candidates) {
+                continue;
+            }
+
+            $processed = $this->processedFeeds(array_map(static fn (array $item): int => (int) $item[0]['id'], $candidates));
+
+            foreach ($formFeeds as [$feed, $addon]) {
+                [$missed, $due] = $this->missed($feed, $form, $addon, $candidates, $processed, $seen[(int) $feed['id']]);
+                if ($missed > 0) {
+                    Reports::write('gform', sprintf(
+                        'feed not run form %d feed %d (%s): %d of %d entries in the last 24 h',
+                        (int) $form['id'],
+                        (int) $feed['id'],
+                        (string) $feed['addon_slug'],
+                        $missed,
+                        $due
+                    ), 'feed-'.$feed['id'], $now);
+                }
             }
         }
+    }
+
+    /**
+     * Active entries in the (GRACE, WINDOW] window for one form, fetched once
+     * for all active feeds on that form.
+     *
+     * @return list<array{array<string,mixed>,int}>
+     */
+    private function candidates(int $formId, int $now, int $minSince): array
+    {
+        $from = max($now - self::WINDOW, $minSince);
+        // Two-hour margin around site-timezone conversion (DST fall-back safe);
+        // the exact window is enforced below against date_created (UTC).
+        $entries = \GFAPI::get_entries(
+            $formId,
+            [
+                'status' => 'active',
+                'start_date' => get_date_from_gmt(gmdate('Y-m-d H:i:s', $from - 2 * HOUR_IN_SECONDS)),
+            ],
+            ['key' => 'date_created', 'direction' => 'DESC'],
+            ['offset' => 0, 'page_size' => 500]
+        );
+        if (! is_array($entries)) {
+            return [];
+        }
+
+        $candidates = [];
+        foreach ($entries as $entry) {
+            $created = (int) strtotime($entry['date_created'].' UTC');
+            $age = $now - $created;
+            if ($age < self::GRACE || $age > self::WINDOW || $created < $minSince) {
+                continue;
+            }
+            $candidates[] = [$entry, $created];
+        }
+
+        return $candidates;
+    }
+
+    /**
+     * Batch-loads processed_feeds entry meta for all candidate entries in one query.
+     *
+     * @param  list<int>  $entryIds
+     * @return array<int,array<string,list<int>>>
+     */
+    private function processedFeeds(array $entryIds): array
+    {
+        global $wpdb;
+
+        if (! $entryIds || ! class_exists('GFFormsModel')) {
+            return [];
+        }
+
+        $table = \GFFormsModel::get_entry_meta_table_name();
+        $placeholders = implode(', ', array_fill(0, count($entryIds), '%d'));
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT entry_id, meta_value FROM {$table} WHERE meta_key = 'processed_feeds' AND entry_id IN ({$placeholders})",
+            $entryIds
+        ));
+
+        $map = [];
+        foreach ($rows as $row) {
+            $value = is_serialized($row->meta_value)
+                ? @unserialize($row->meta_value, ['allowed_classes' => false])
+                : $row->meta_value;
+            if (! is_array($value)) {
+                continue;
+            }
+            $bySlug = [];
+            foreach ($value as $slug => $ids) {
+                if (is_array($ids)) {
+                    $bySlug[(string) $slug] = array_map('intval', $ids);
+                }
+            }
+            $map[(int) $row->entry_id] = $bySlug;
+        }
+
+        return $map;
     }
 
     /**
@@ -81,34 +183,22 @@ final class FeedsNotRun implements Scheduled
      *
      * @param  array<string,mixed>  $feed
      * @param  array<string,mixed>  $form
+     * @param  list<array{array<string,mixed>,int}>  $candidates
+     * @param  array<int,array<string,list<int>>>  $processed
      * @return array{int,int}
      */
-    private function missed(array $feed, array $form, \GFFeedAddOn $addon, int $now, int $since): array
+    private function missed(array $feed, array $form, \GFFeedAddOn $addon, array $candidates, array $processed, int $since): array
     {
-        // A day's margin on the date filter, which Gravity Forms reads in the
-        // site's time zone; the window itself is cut from date_created (UTC).
-        $entries = \GFAPI::get_entries(
-            (int) $form['id'],
-            ['status' => 'active', 'start_date' => gmdate('Y-m-d', $now - self::WINDOW - DAY_IN_SECONDS)],
-            ['key' => 'date_created', 'direction' => 'DESC'],
-            ['offset' => 0, 'page_size' => 500]
-        );
-        if (! is_array($entries)) {
-            return [0, 0];
-        }
-
         $missed = $due = 0;
-        foreach ($entries as $entry) {
-            $created = (int) strtotime($entry['date_created'].' UTC');
-            $age = $now - $created;
-            if ($age < self::GRACE || $age > self::WINDOW || $created < $since
-                || ! $addon->is_feed_condition_met($feed, $form, $entry)) {
+        $slug = (string) $feed['addon_slug'];
+        $feedId = (int) $feed['id'];
+        foreach ($candidates as [$entry, $created]) {
+            if ($created < $since || ! $addon->is_feed_condition_met($feed, $form, $entry)) {
                 continue;
             }
             $due++;
-            $processed = gform_get_meta((int) $entry['id'], 'processed_feeds');
-            $ran = is_array($processed) ? (array) ($processed[$feed['addon_slug']] ?? []) : [];
-            if (! in_array((int) $feed['id'], array_map('intval', $ran), true)) {
+            $ran = $processed[(int) $entry['id']][$slug] ?? [];
+            if (! in_array($feedId, $ran, true)) {
                 $missed++;
             }
         }

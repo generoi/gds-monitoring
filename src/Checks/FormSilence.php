@@ -71,8 +71,22 @@ final class FormSilence implements Scheduled
     {
         global $wpdb;
 
-        // Only the dates: the entries themselves would load every field.
         $table = \GFFormsModel::get_entry_table_name();
+
+        // Fast-path: check the newest active entry via (form_id, status, id) in 1 row.
+        $latest = $wpdb->get_var($wpdb->prepare(
+            "SELECT date_created FROM {$table} WHERE form_id = %d AND status = 'active' ORDER BY id DESC LIMIT 1",
+            $formId
+        ));
+        if (! is_string($latest)) {
+            return null;
+        }
+        $latestTime = (int) strtotime($latest.' UTC');
+        if ($latestTime > $now - DAY_IN_SECONDS && $latestTime <= $now) {
+            return null;
+        }
+
+        // Only the dates: the entries themselves would load every field.
         $dates = $wpdb->get_col($wpdb->prepare(
             "SELECT date_created FROM {$table} WHERE form_id = %d AND status = 'active' AND date_created > %s AND date_created <= %s ORDER BY date_created",
             $formId,
@@ -113,10 +127,13 @@ final class FormSilence implements Scheduled
         $patterns = []; // a synced pattern's id => the forms in it
         $content = []; // every form in content, placed or not
         $rows = $wpdb->get_results(
-            "SELECT ID, post_type, post_status, post_content FROM {$wpdb->posts} WHERE post_status NOT IN ('auto-draft', 'inherit') AND post_type <> 'revision' AND post_content LIKE '%gravityform%'"
+            "SELECT ID, post_type, post_status, post_content FROM {$wpdb->posts} WHERE post_status IN ('publish', 'draft', 'pending', 'future', 'private', 'trash') AND post_type <> 'revision' AND post_content LIKE '%gravityform%'"
         );
         foreach ($rows as $row) {
             $forms = self::forms($row->post_content);
+            if (! $forms) {
+                continue;
+            }
             $content += array_fill_keys($forms, true);
             if ($row->post_status !== 'publish') {
                 continue;
@@ -128,17 +145,35 @@ final class FormSilence implements Scheduled
             }
         }
 
+        $prune = static function (array $patterns, array $placed): array {
+            $remaining = [];
+            foreach ($patterns as $patternId => $forms) {
+                $unplaced = array_values(array_filter($forms, static fn (int $id): bool => ! isset($placed[$id])));
+                if ($unplaced) {
+                    $remaining[$patternId] = $unplaced;
+                }
+            }
+
+            return $remaining;
+        };
+
+        $patterns = $prune($patterns, $placed);
+
         // A pattern's forms are placed when a published post uses it, or a
         // pattern that one uses, a few levels deep: one scan a level.
         for ($depth = 0; $patterns && $depth < 3; $depth++) {
             $ids = implode('|', array_keys($patterns));
             $users = $wpdb->get_results($wpdb->prepare(
-                "SELECT ID, post_type, post_content FROM {$wpdb->posts} WHERE post_status = 'publish' AND post_type <> 'revision' AND post_content REGEXP %s",
+                "SELECT ID, post_type, post_content FROM {$wpdb->posts} WHERE post_status = 'publish' AND post_type <> 'revision' AND post_content LIKE %s AND post_content REGEXP %s",
+                '%"ref":%',
                 '"ref":('.$ids.')[^0-9]'
             ));
             $next = [];
             foreach ($users as $user) {
                 preg_match_all('/"ref":('.$ids.')\b/', $user->post_content, $refs);
+                if (! $refs[1]) {
+                    continue;
+                }
                 $forms = array_merge(...array_map(fn ($id) => $patterns[(int) $id], $refs[1]));
                 if ($user->post_type === 'wp_block') {
                     $next[(int) $user->ID] = array_merge($next[(int) $user->ID] ?? [], $forms);
@@ -146,7 +181,7 @@ final class FormSilence implements Scheduled
                     $placed += array_fill_keys($forms, true);
                 }
             }
-            $patterns = $next;
+            $patterns = $prune($next, $placed);
         }
 
         foreach ((array) get_option('widget_block', []) as $widget) {
@@ -175,8 +210,8 @@ final class FormSilence implements Scheduled
      */
     public static function forms(string $content): array
     {
-        preg_match_all('/wp:gravityforms\/form\s+\{[^}]*"formId":"?(\d+)/', $content, $blocks);
-        preg_match_all('/\[gravityforms?\s[^\]]*\bid=["\']?(\d+)/', $content, $shortcodes);
+        preg_match_all('/wp:gravityforms\/form\s+\{(?:(?!-->).)*?"formId"\s*:\s*"?(\d+)/s', $content, $blocks);
+        preg_match_all('/\[gravityforms?\s[^\]]*\bid\s*=\s*["\']?(\d+)/i', $content, $shortcodes);
 
         return array_values(array_unique(array_map('intval', [...$blocks[1], ...$shortcodes[1]])));
     }

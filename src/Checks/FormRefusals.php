@@ -47,10 +47,11 @@ final class FormRefusals implements Check
             }
         }
 
-        if ($failed && $this->scriptRan((int) $form['id'])) {
+        $formId = (int) ($form['id'] ?? 0);
+        if ($failed && $this->scriptRan($formId)) {
             Reports::write('gform', sprintf(
                 'state invalid form %d fields %s',
-                (int) $form['id'],
+                $formId,
                 implode(',', $failed)
             ), false);
         }
@@ -64,7 +65,7 @@ final class FormRefusals implements Check
      */
     public function startUpload(): void
     {
-        $page = (string) ($_GET['gf_page'] ?? ''); // phpcs:ignore WordPress.Security.NonceVerification
+        $page = is_string($_GET['gf_page'] ?? null) ? $_GET['gf_page'] : ''; // phpcs:ignore WordPress.Security.NonceVerification
         // gf_page first: looking the slug up creates it on a site without one.
         if ($page !== '' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && class_exists('GFCommon')
             && $page === \GFCommon::get_upload_page_slug()) {
@@ -97,9 +98,11 @@ final class FormRefusals implements Check
             return;
         }
 
-        $code = $reply['error']['code'] ?? '';
-        $formId = absint($request['form_id'] ?? 0);
-        $fieldId = absint($request['field_id'] ?? 0);
+        $code = is_int($reply['error']['code'] ?? null) || is_string($reply['error']['code'] ?? null)
+            ? $reply['error']['code']
+            : '';
+        $formId = is_scalar($request['form_id'] ?? null) ? absint($request['form_id']) : 0;
+        $fieldId = is_scalar($request['field_id'] ?? null) ? absint($request['field_id']) : 0;
 
         if ($code === 403) {
             // Only a bad nonce gets 403; without one it's not a visitor's page.
@@ -113,9 +116,26 @@ final class FormRefusals implements Check
             return;
         }
 
-        // Some messages end with the visitor's file name.
-        $names = array_filter([(string) ($request['original_filename'] ?? ''), (string) ($request['name'] ?? '')]);
-        $message = trim(str_replace($names, '', (string) ($reply['error']['message'] ?? '')));
+        // Some messages end with the visitor's file name (unslashed from $_REQUEST).
+        $names = [];
+        foreach (['original_filename', 'name'] as $key) {
+            if (! is_string($request[$key] ?? null)) {
+                continue;
+            }
+            $raw = wp_unslash($request[$key]);
+            if (strlen(trim($raw)) < 2) {
+                continue;
+            }
+            $names[] = $raw;
+            $escaped = esc_html($raw);
+            if ($escaped !== $raw) {
+                $names[] = $escaped;
+            }
+        }
+        usort($names, static fn (string $a, string $b): int => strlen($b) <=> strlen($a));
+
+        $rawMessage = is_string($reply['error']['message'] ?? null) ? $reply['error']['message'] : '';
+        $message = trim(str_replace($names, '', $rawMessage));
 
         Reports::write('gform', sprintf('upload failed form %d field %d (%s): %s', $formId, $fieldId, (string) $code, Log::clean($message)), false);
     }

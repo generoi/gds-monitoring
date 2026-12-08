@@ -128,4 +128,11 @@ class LogTest extends TestCase
     {
         $this->assertSame('a b c [31md e?f', Log::clean("a\u{2028}b\u{0085}c\e[31md\u{200B}e\xFFf"));
     }
+
+    public function test_write_enforces_a_single_line(): void
+    {
+        Log::write("first\r\nsecond\nthird\0fourth");
+
+        $this->assertSame(['gds-monitoring: first second third fourth'], $this->lines);
+    }
 }
