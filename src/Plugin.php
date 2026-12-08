@@ -11,6 +11,7 @@ use GeneroWP\Monitoring\Checks\Heartbeat;
 use GeneroWP\Monitoring\Checks\Jobs;
 use GeneroWP\Monitoring\Checks\JsErrors;
 use GeneroWP\Monitoring\Checks\MailFailures;
+use GeneroWP\Monitoring\Checks\RedirectLoops;
 use GeneroWP\Monitoring\Checks\Reports;
 use GeneroWP\Monitoring\Checks\Scheduled;
 use GeneroWP\Monitoring\Checks\SpamEntries;
@@ -29,6 +30,7 @@ final class Plugin
             new EntryErrorNotes,
             new FormRefusals,
             new MailFailures,
+            new RedirectLoops,
             new FeedsNotRun,
             new FormSilence,
             new JsErrors,
