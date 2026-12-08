@@ -19,8 +19,6 @@ final class ScriptMarker
 {
     public const INPUT = 'gds_monitoring_js';
 
-    private bool $printed = false;
-
     public function register(): void
     {
         add_filter('gform_get_form_filter', [$this, 'form'], 10, 1);
@@ -54,8 +52,8 @@ final class ScriptMarker
     }
 
     /**
-     * Every form's markup passes through form(), which prints the script once
-     * per page, so every token gets the key.
+     * Every form's markup passes through form(), which prints the script,
+     * so every token gets the key.
      *
      * @param  array<int,int|string>  $keys
      */
@@ -66,22 +64,23 @@ final class ScriptMarker
         }
     }
 
+    /**
+     * Always appended rather than gated on an instance flag: plugins rendering
+     * the_content during wp_head (SEO/meta plugins) would otherwise suppress
+     * the script from the actual body markup. The inline script itself is
+     * idempotent via window.gdsMonitoringJs.
+     */
     public function form(string $html): string
     {
-        if ($this->printed) {
-            return $html;
-        }
-        $this->printed = true;
-
         return $html.wp_get_inline_script_tag($this->script());
     }
 
     /**
      * Added on submit, not on load, so it is there whenever the form was
      * rendered; the listener on the document catches every form on the page.
-     * Also on a click in the form: a working Gravity Forms 3 script sends the
-     * form from its button's click with form.submit(), which fires no submit
-     * event.
+     * Also on a click or Enter/Space keydown in the form: a working Gravity
+     * Forms 3 script sends the form from its button's click or Enter key with
+     * form.submit(), which fires no submit event.
      * Gravity Forms' own automation check, as its theme script words it.
      */
     private function script(): string
@@ -111,6 +110,9 @@ final class ScriptMarker
                 };
                 d.addEventListener('submit', mark, true);
                 d.addEventListener('click', mark, true);
+                d.addEventListener('keydown', function (event) {
+                    if (event.key === 'Enter' || event.key === ' ') mark(event);
+                }, true);
             })();
             JS;
     }

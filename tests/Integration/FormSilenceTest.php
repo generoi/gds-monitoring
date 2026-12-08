@@ -247,4 +247,16 @@ class FormSilenceTest extends TestCase
 
         $this->assertSame([], $this->lines);
     }
+
+    public function test_forms_matches_blocks_with_nested_json_and_case_insensitive_shortcodes(): void
+    {
+        $content = implode("\n", [
+            '<!-- wp:gravityforms/form {"style":{"spacing":{"margin":{"top":"1rem"}}},"formId": "42"} /-->',
+            '<!-- wp:gravityforms/form {"title":false} /--><!-- wp:other {"formId":"99"} /-->',
+            '[GravityForm ID = "7" title="false"]',
+            "[gravityforms id='9']",
+        ]);
+
+        $this->assertSame([42, 7, 9], FormSilence::forms($content));
+    }
 }

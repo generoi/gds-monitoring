@@ -18,7 +18,7 @@ final class Log
 
     public static function write(string $line): void
     {
-        $line = self::PREFIX.$line;
+        $line = self::PREFIX.(string) preg_replace('/[\r\n\0]+/', ' ', $line);
 
         /**
          * Whether to write the line to the error log; tests capture it here.
@@ -56,7 +56,10 @@ final class Log
             return;
         }
 
-        delete_site_option(self::QUEUE);
+        if (! delete_site_option(self::QUEUE)) {
+            return;
+        }
+
         foreach ($queue as $line) {
             error_log((string) $line);
         }

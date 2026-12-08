@@ -415,5 +415,148 @@ class JsErrorsTest extends TestCase
 
         $this->assertStringContainsString(JsErrors::PARAM, $head);
         $this->assertStringContainsString('!Object.hasOwn', $head);
+        $this->assertStringContainsString('.slice(0, 500)', $head);
+        $this->assertStringContainsString('jsCount', $head);
+        $this->assertStringContainsString('cspCount', $head);
+    }
+
+    public function test_unknown_csp_directives_are_rejected(): void
+    {
+        foreach (['foo-bar', 'ignore-all', 'custom-src'] as $directive) {
+            for ($i = 0; $i < 5; $i++) {
+                $this->blockedBeacon(['directive' => $directive, 'blocked' => 'https://px.example']);
+            }
+        }
+
+        $this->assertSame([], $this->lines);
+        $this->assertSame([], $this->stored());
+    }
+
+    public function test_cross_origin_beacons_are_ignored(): void
+    {
+        $prevOrigin = $_SERVER['HTTP_ORIGIN'] ?? null;
+        $prevFetch = $_SERVER['HTTP_SEC_FETCH_SITE'] ?? null;
+
+        try {
+            $_SERVER['HTTP_SEC_FETCH_SITE'] = 'cross-site';
+            unset($_SERVER['HTTP_ORIGIN']);
+            for ($i = 0; $i < 5; $i++) {
+                $this->send();
+            }
+
+            unset($_SERVER['HTTP_SEC_FETCH_SITE']);
+            foreach (['https://evil.example', 'null'] as $origin) {
+                $_SERVER['HTTP_ORIGIN'] = $origin;
+                for ($i = 0; $i < 5; $i++) {
+                    $this->send();
+                }
+            }
+
+            $this->assertSame([], $this->lines);
+            $this->assertSame([], $this->stored());
+
+            $home = wp_parse_url(home_url());
+            $expectedOrigin = ($home['scheme'] ?? 'http').'://'.($home['host'] ?? 'example.org').(isset($home['port']) ? ':'.$home['port'] : '');
+            $_SERVER['HTTP_SEC_FETCH_SITE'] = 'same-origin';
+            $_SERVER['HTTP_ORIGIN'] = $expectedOrigin;
+            for ($i = 0; $i < 5; $i++) {
+                $this->send();
+            }
+
+            $this->assertSame([self::LINE], $this->lines);
+        } finally {
+            if ($prevOrigin === null) {
+                unset($_SERVER['HTTP_ORIGIN']);
+            } else {
+                $_SERVER['HTTP_ORIGIN'] = $prevOrigin;
+            }
+            if ($prevFetch === null) {
+                unset($_SERVER['HTTP_SEC_FETCH_SITE']);
+            } else {
+                $_SERVER['HTTP_SEC_FETCH_SITE'] = $prevFetch;
+            }
+        }
+    }
+
+    public function test_new_error_cap_writes_nothing_once_full(): void
+    {
+        for ($line = 1; $line <= JsErrors::MAX_NEW; $line++) {
+            $this->send(self::MESSAGE, null, $line);
+        }
+        $stored = $this->stored();
+
+        $this->send(self::MESSAGE, null, 999);
+
+        $this->assertSame($stored, $this->stored());
+    }
+
+    public function test_one_stray_beacon_after_12_hours_does_not_re_alert(): void
+    {
+        for ($i = 0; $i < 5; $i++) {
+            $this->send();
+        }
+        $this->assertSame([self::LINE], $this->lines);
+
+        // Expire only the 12 h reported mark (not a 24 h counter, if one remained).
+        foreach (array_keys($this->stored()) as $name) {
+            if (str_starts_with($name, '_transient_'.JsErrors::TRANSIENT.'r:')) {
+                $value = get_option($name);
+                $value['until'] = time() - 1;
+                update_option($name, $value);
+            }
+        }
+
+        $this->send();
+        $this->assertSame([self::LINE], $this->lines);
+
+        for ($i = 0; $i < 4; $i++) {
+            $this->send();
+        }
+        $this->assertSame([self::LINE, self::LINE], $this->lines);
+    }
+
+    public function test_csp_violations_do_not_starve_js_errors_in_the_same_beacon(): void
+    {
+        $entries = [];
+        for ($i = 1; $i <= JsErrors::PER_PAGE; $i++) {
+            $entries[] = ['directive' => 'img-src', 'blocked' => "https://px{$i}.vendor.example"];
+        }
+        $entries[] = ['message' => self::MESSAGE, 'file' => self::path(), 'line' => 12];
+        $body = (string) wp_json_encode(['errors' => $entries]);
+
+        for ($i = 0; $i < 5; $i++) {
+            (new JsErrors)->handle($body);
+        }
+
+        $this->assertContains(self::LINE, $this->lines);
+        $this->assertContains('gds-monitoring: report csp blog 1: img-src blocked https://px5.vendor.example', $this->lines);
+    }
+
+    public function test_expired_transients_are_cleaned_up_by_scheduled_run(): void
+    {
+        $now = time();
+        set_transient(JsErrors::TRANSIENT.'stale', ['n' => 1, 'until' => $now - 60], 60);
+        update_option('_transient_timeout_'.JsErrors::TRANSIENT.'stale', $now - 60);
+        set_transient(JsErrors::TRANSIENT.'fresh', ['n' => 1, 'until' => $now + HOUR_IN_SECONDS], HOUR_IN_SECONDS);
+
+        (new JsErrors)->run($now);
+
+        $stored = $this->stored();
+        $this->assertArrayNotHasKey('_transient_'.JsErrors::TRANSIENT.'stale', $stored);
+        $this->assertArrayNotHasKey('_transient_timeout_'.JsErrors::TRANSIENT.'stale', $stored);
+        $this->assertArrayHasKey('_transient_'.JsErrors::TRANSIENT.'fresh', $stored);
+    }
+
+    public function test_on_server_ignores_empty_content_url_path(): void
+    {
+        $rootContent = static fn (): string => 'https://cdn.example.com';
+        add_filter('content_url', $rootContent);
+
+        try {
+            $this->assertNull(JsErrors::onServer('/app.js'));
+            $this->assertTrue(JsErrors::onServer(wp_parse_url(includes_url('js/jquery/jquery.min.js'), PHP_URL_PATH)));
+        } finally {
+            remove_filter('content_url', $rootContent);
+        }
     }
 }

@@ -175,11 +175,37 @@ class FeedsNotRunTest extends TestCase
         $other = $this->form();
         $this->feed($other);
         \GFAPI::update_form_property($other, 'is_active', 0);
+        $trashed = $this->form();
+        $this->feed($trashed);
+        \GFAPI::update_form_property($trashed, 'is_trash', 1);
         $this->entry($formId, $now - 3 * HOUR_IN_SECONDS);
         $this->entry($other, $now - 3 * HOUR_IN_SECONDS);
+        $this->entry($trashed, $now - 3 * HOUR_IN_SECONDS);
 
         (new FeedsNotRun)->run($now);
 
         $this->assertSame([], $this->lines);
+    }
+
+    public function test_multiple_feeds_on_the_same_form_are_checked_independently(): void
+    {
+        $now = time();
+        $formId = $this->form();
+        $feedA = $this->feed($formId);
+        $feedB = $this->feed($formId);
+
+        $e1 = $this->entry($formId, $now - 3 * HOUR_IN_SECONDS);
+        $e2 = $this->entry($formId, $now - 4 * HOUR_IN_SECONDS);
+        $e3 = $this->entry($formId, $now - 5 * HOUR_IN_SECONDS);
+        gform_update_meta($e1, 'processed_feeds', ['gdstestfeed' => [$feedA]]);
+        gform_update_meta($e2, 'processed_feeds', ['gdstestfeed' => [$feedB]]);
+        gform_update_meta($e3, 'processed_feeds', ['gdstestfeed' => [$feedA, $feedB]]);
+
+        (new FeedsNotRun)->run($now);
+
+        $this->assertSame([
+            "gds-monitoring: report gform blog 1: feed not run form {$formId} feed {$feedA} (gdstestfeed): 1 of 3 entries in the last 24 h",
+            "gds-monitoring: report gform blog 1: feed not run form {$formId} feed {$feedB} (gdstestfeed): 1 of 3 entries in the last 24 h",
+        ], $this->lines);
     }
 }

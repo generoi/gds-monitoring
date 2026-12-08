@@ -71,4 +71,49 @@ class FormRefusalsTest extends TestCase
 
         $this->assertSame([], $this->lines);
     }
+
+    public function test_slashed_filenames_with_quotes_are_stripped_from_upload_errors(): void
+    {
+        $check = new FormRefusals;
+        $request = [
+            'form_id' => '4',
+            'field_id' => '7',
+            'original_filename' => wp_slash("O'Brien's \"CV\".pdf"),
+            'name' => wp_slash("o'1abc.pdf"),
+        ];
+
+        $check->uploadAnswered($this->reply(105, "Upload unsuccessful O'Brien's \"CV\".pdf"), $request);
+        $check->uploadAnswered($this->reply(106, 'Upload unsuccessful '.esc_html("O'Brien's \"CV\".pdf")), $request);
+
+        $this->assertSame([
+            'gds-monitoring: report gform blog 1: upload failed form 4 field 7 (105): Upload unsuccessful',
+            'gds-monitoring: report gform blog 1: upload failed form 4 field 7 (106): Upload unsuccessful',
+        ], $this->lines);
+    }
+
+    public function test_array_request_parameters_do_not_trigger_warnings(): void
+    {
+        $prevGet = $_GET;
+        $prevMethod = $_SERVER['REQUEST_METHOD'] ?? null;
+
+        try {
+            $_GET['gf_page'] = ['upload'];
+            $_SERVER['REQUEST_METHOD'] = 'POST';
+            (new FormRefusals)->startUpload();
+
+            (new FormRefusals)->uploadAnswered(
+                $this->reply(500, 'Failed to upload file.'),
+                ['form_id' => ['4'], 'field_id' => ['7'], 'original_filename' => ['a.pdf'], 'name' => ['b.pdf']]
+            );
+        } finally {
+            $_GET = $prevGet;
+            if ($prevMethod === null) {
+                unset($_SERVER['REQUEST_METHOD']);
+            } else {
+                $_SERVER['REQUEST_METHOD'] = $prevMethod;
+            }
+        }
+
+        $this->assertSame(['gds-monitoring: report gform blog 1: upload failed form 0 field 0 (500): Failed to upload file.'], $this->lines);
+    }
 }

@@ -31,7 +31,7 @@ use GeneroWP\Monitoring\Log;
  * core per page view. Nothing is stored in the visitor's browser and nothing
  * about the visitor is kept.
  */
-final class JsErrors implements Check
+final class JsErrors implements Check, Scheduled
 {
     /** The query parameter the beacon is posted with, to the site's home. */
     public const PARAM = 'gds-monitoring-js-error';
@@ -41,11 +41,11 @@ final class JsErrors implements Check
 
     public const THRESHOLD = 5;
 
-    /** Errors one page view sends at most. */
+    /** Errors one page view sends at most, separately for JS errors and CSP blocks. */
     public const PER_PAGE = 5;
 
     /** A body longer than this is cut, and then isn't JSON. */
-    public const MAX_BODY = 4096;
+    public const MAX_BODY = 8192;
 
     /** Errors first seen in an hour that get counted; more are ignored. */
     public const MAX_NEW = 100;
@@ -58,15 +58,94 @@ final class JsErrors implements Check
 
     public const GROUP = 'gds_monitoring_js';
 
+    /** CSP fetch and navigation directives accepted in violation beacons. */
+    private const CSP_DIRECTIVES = [
+        'default-src',
+        'script-src',
+        'script-src-elem',
+        'script-src-attr',
+        'style-src',
+        'style-src-elem',
+        'style-src-attr',
+        'img-src',
+        'connect-src',
+        'font-src',
+        'frame-src',
+        'media-src',
+        'object-src',
+        'worker-src',
+        'child-src',
+        'form-action',
+        'manifest-src',
+        'frame-ancestors',
+        'base-uri',
+        'navigate-to',
+        'prefetch-src',
+    ];
+
     public function register(): void
     {
         add_action('wp_head', [$this, 'print'], 1);
 
         if (self::requested()) {
-            $this->handle((string) file_get_contents('php://input', false, null, 0, self::MAX_BODY));
-            status_header(204);
-            header('Cache-Control: no-store');
-            exit;
+            if (! did_action('muplugins_loaded')) {
+                add_action('muplugins_loaded', [$this, 'respond'], PHP_INT_MAX);
+            } elseif (! did_action('plugins_loaded')) {
+                add_action('plugins_loaded', [$this, 'respond'], PHP_INT_MAX);
+            } else {
+                $this->respond();
+            }
+        }
+    }
+
+    public function respond(): void
+    {
+        $this->handle((string) file_get_contents('php://input', false, null, 0, self::MAX_BODY));
+        status_header(204);
+        header('Cache-Control: no-store');
+        exit;
+    }
+
+    public function perSite(): bool
+    {
+        return true;
+    }
+
+    /**
+     * Removes expired transient rows left behind when falling back to wp_options.
+     */
+    public function run(int $now): void
+    {
+        if (self::apcu() || wp_using_ext_object_cache()) {
+            return;
+        }
+
+        global $wpdb;
+
+        $timeoutPrefix = '_transient_timeout_'.self::TRANSIENT;
+        $expired = $wpdb->get_col($wpdb->prepare(
+            "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s AND CAST(option_value AS UNSIGNED) <= %d LIMIT 500",
+            $wpdb->esc_like($timeoutPrefix).'%',
+            $now
+        ));
+        if (! $expired) {
+            return;
+        }
+
+        $names = [];
+        foreach ($expired as $timeoutName) {
+            $timeoutName = (string) $timeoutName;
+            $names[] = $timeoutName;
+            $names[] = '_transient_'.substr($timeoutName, strlen('_transient_timeout_'));
+        }
+
+        $placeholders = implode(', ', array_fill(0, count($names), '%s'));
+        $wpdb->query($wpdb->prepare(
+            "DELETE FROM {$wpdb->options} WHERE option_name IN ({$placeholders})",
+            $names
+        ));
+        foreach ($names as $name) {
+            wp_cache_delete($name, 'options');
         }
     }
 
@@ -76,18 +155,38 @@ final class JsErrors implements Check
     }
 
     /**
-     * Ignore beacons from search crawlers/spiders (non-standard renderers) and
-     * plain-HTTP requests on an HTTPS site (where an HTTPS CSP is mismatched).
+     * Ignore beacons from search crawlers/spiders (non-standard renderers),
+     * cross-origin requests, and plain-HTTP requests on an HTTPS site (where an
+     * HTTPS CSP is mismatched).
      */
     private static function ignoredRequest(): bool
     {
-        $ua = (string) ($_SERVER['HTTP_USER_AGENT'] ?? '');
+        $ua = is_string($_SERVER['HTTP_USER_AGENT'] ?? null) ? $_SERVER['HTTP_USER_AGENT'] : '';
         if ($ua !== '' && preg_match('/bot|crawl|spider|slurp|lighthouse/i', $ua)) {
             return true;
         }
 
+        $fetchSite = is_string($_SERVER['HTTP_SEC_FETCH_SITE'] ?? null) ? strtolower(trim($_SERVER['HTTP_SEC_FETCH_SITE'])) : '';
+        if ($fetchSite !== '' && $fetchSite !== 'same-origin') {
+            return true;
+        }
+
+        $origin = is_string($_SERVER['HTTP_ORIGIN'] ?? null) ? strtolower(trim($_SERVER['HTTP_ORIGIN'])) : '';
+        if ($origin !== '') {
+            $home = wp_parse_url(home_url());
+            if (! is_array($home) || ! isset($home['scheme'], $home['host'])) {
+                return true;
+            }
+            $port = $home['port'] ?? null;
+            $defaultPort = ($home['scheme'] === 'https' && $port === 443) || ($home['scheme'] === 'http' && $port === 80);
+            $expected = strtolower($home['scheme'].'://'.$home['host'].($port !== null && ! $defaultPort ? ':'.$port : ''));
+            if ($origin !== $expected) {
+                return true;
+            }
+        }
+
         if (str_starts_with(home_url(), 'https://')) {
-            $referer = (string) ($_SERVER['HTTP_REFERER'] ?? '');
+            $referer = is_string($_SERVER['HTTP_REFERER'] ?? null) ? $_SERVER['HTTP_REFERER'] : '';
             if (! is_ssl() || str_starts_with($referer, 'http://')) {
                 return true;
             }
@@ -107,21 +206,27 @@ final class JsErrors implements Check
         }
 
         $data = json_decode($body, true);
-        $errors = is_array($data) && is_array($data['errors'] ?? null) ? array_slice($data['errors'], 0, self::PER_PAGE) : [];
+        $errors = is_array($data) && is_array($data['errors'] ?? null) ? array_slice($data['errors'], 0, self::PER_PAGE * 4) : [];
         $seen = [];
+        $jsCount = 0;
+        $cspCount = 0;
         foreach ($errors as $error) {
             if (is_array($error) && is_string($error['directive'] ?? null) && is_string($error['blocked'] ?? null)) {
+                if ($cspCount >= self::PER_PAGE) {
+                    continue;
+                }
                 $directive = substr($error['directive'], 0, 40);
                 $blocked = substr($error['blocked'], 0, 120);
                 $reportOnly = ($error['reportOnly'] ?? false) === true;
                 if (! isset($seen[$key = $directive.'|'.$blocked.'|'.(int) $reportOnly])) {
                     $seen[$key] = true;
+                    $cspCount++;
                     $this->blocked($directive, $blocked, $reportOnly);
                 }
 
                 continue;
             }
-            if (! is_array($error) || ! is_string($error['message'] ?? null) || ! is_string($error['file'] ?? null)) {
+            if ($jsCount >= self::PER_PAGE || ! is_array($error) || ! is_string($error['message'] ?? null) || ! is_string($error['file'] ?? null)) {
                 continue;
             }
             $message = mb_substr($error['message'], 0, 300);
@@ -130,6 +235,7 @@ final class JsErrors implements Check
             // A page view counts once per error, however often it's listed.
             if (! isset($seen[$key = $message.'|'.$file.'|'.$line])) {
                 $seen[$key] = true;
+                $jsCount++;
                 $this->seen($message, $file, $line);
             }
         }
@@ -173,7 +279,7 @@ final class JsErrors implements Check
      */
     public function blocked(string $directive, string $blocked, bool $reportOnly = false): void
     {
-        if (! preg_match('/^[a-z]+(?:-[a-z]+){0,3}$/', $directive) || ! preg_match('#^https?://[a-z0-9.-]{1,100}(?::\d{1,5})?$#i', $blocked)) {
+        if (! in_array($directive, self::CSP_DIRECTIVES, true) || ! preg_match('#^https?://[a-z0-9.-]{1,100}(?::\d{1,5})?$#i', $blocked)) {
             return;
         }
 
@@ -211,14 +317,19 @@ final class JsErrors implements Check
         if (self::get('r:'.$hash) !== false) {
             return;
         }
-        if (self::get('c:'.$hash) === false && self::incr('new:'.gmdate('YmdH'), HOUR_IN_SECONDS) > self::MAX_NEW) {
+
+        $newKey = 'new:'.gmdate('YmdH');
+        $isNew = self::get('c:'.$hash) === false;
+        if ($isNew && (self::countOf($newKey) >= self::MAX_NEW || self::incr($newKey, HOUR_IN_SECONDS) > self::MAX_NEW)) {
             return;
         }
+
         // Only the beacon that adds the reported mark writes the line, however
         // many reach the threshold at once.
         if (self::incr('c:'.$hash, DAY_IN_SECONDS) < self::THRESHOLD || ! self::add('r:'.$hash, Reports::THROTTLE)) {
             return;
         }
+        self::delete('c:'.$hash);
 
         $lines = self::incr('lines', Reports::THROTTLE);
         if ($lines <= self::MAX_LINES) {
@@ -238,11 +349,19 @@ final class JsErrors implements Check
         if (str_contains($path, "\0") || preg_match('#(?:^|/)\.\.(?:/|$)#', $path)) {
             return null;
         }
-        $roots = [
-            untrailingslashit((string) wp_parse_url(content_url(), PHP_URL_PATH)).'/' => WP_CONTENT_DIR,
-            untrailingslashit((string) wp_parse_url(includes_url(), PHP_URL_PATH)).'/' => ABSPATH.'wp-includes',
-            untrailingslashit((string) wp_parse_url(site_url('wp-admin/'), PHP_URL_PATH)).'/' => ABSPATH.'wp-admin',
-        ];
+        $roots = [];
+        foreach ([
+            content_url() => WP_CONTENT_DIR,
+            includes_url() => ABSPATH.'wp-includes',
+            site_url('wp-admin/') => ABSPATH.'wp-admin',
+        ] as $url => $dir) {
+            $prefix = trim((string) wp_parse_url($url, PHP_URL_PATH), '/');
+            if ($prefix !== '') {
+                $roots['/'.$prefix.'/'] = $dir;
+            }
+        }
+        uksort($roots, static fn (string $a, string $b): int => strlen($b) <=> strlen($a));
+
         foreach ($roots as $prefix => $dir) {
             if (str_starts_with($path, $prefix)) {
                 return is_file($dir.'/'.substr($path, strlen($prefix)));
@@ -283,6 +402,16 @@ final class JsErrors implements Check
         return is_array($value) && $value['until'] <= time() ? false : $value;
     }
 
+    private static function countOf(string $key): int
+    {
+        $value = self::get($key);
+        if (is_array($value)) {
+            return (int) ($value['n'] ?? 0);
+        }
+
+        return is_numeric($value) ? (int) $value : 0;
+    }
+
     /** Adds the key unless it's there: whether this call added it. */
     private static function add(string $key, int $ttl): bool
     {
@@ -297,6 +426,21 @@ final class JsErrors implements Check
         }
 
         return set_transient(self::TRANSIENT.$key, ['n' => 1, 'until' => time() + $ttl], $ttl);
+    }
+
+    private static function delete(string $key): void
+    {
+        if (self::apcu()) {
+            apcu_delete(self::apcuKey($key));
+
+            return;
+        }
+        if (wp_using_ext_object_cache()) {
+            wp_cache_delete($key, self::GROUP);
+
+            return;
+        }
+        delete_transient(self::TRANSIENT.$key);
     }
 
     /**
@@ -337,9 +481,10 @@ final class JsErrors implements Check
      * and eval aren't sent, nor what an extension's own script asked for (its
      * file isn't http).
      *
-     * The page view's errors (at most PER_PAGE, each once) go in one beacon
-     * when the page is hidden or left. As text/plain to the site's own origin,
-     * so no browser asks first (CORS preflight).
+     * The page view's errors (at most PER_PAGE JS errors and PER_PAGE CSP
+     * blocks, each once) go in one beacon when the page is hidden or left. As
+     * text/plain to the site's own origin, so no browser asks first (CORS
+     * preflight).
      */
     private function script(): string
     {
@@ -351,16 +496,16 @@ final class JsErrors implements Check
             (function () {
                 if (!Object.hasOwn || !navigator.sendBeacon || !window.JSON || window.gdsMonitoringErrors) return;
                 window.gdsMonitoringErrors = true;
-                var d = document, origin = location.origin, queue = [], seen = {}, count = 0;
+                var d = document, origin = location.origin, queue = [], seen = {}, jsCount = 0, cspCount = 0;
                 var noise = /Failed to fetch|NetworkError|Load failed|AbortError|ResizeObserver loop/i;
                 var add = function (message, file, line) {
                     message = String(message || '').replace(/^Uncaught /, '').slice(0, 300);
                     if (!message || noise.test(message) || !file || file.indexOf(origin + '/') !== 0) return;
-                    var path = file.slice(origin.length).split(/[?#]/)[0];
+                    var path = file.slice(origin.length).split(/[?#]/)[0].slice(0, 500);
                     var key = message + '|' + path + '|' + line;
-                    if (!(message === {$missing} ? /\.(?:js|css)$/ : /\.js$/).test(path) || seen[key] || count >= {$max}) return;
+                    if (!(message === {$missing} ? /\.(?:js|css)$/ : /\.js$/).test(path) || seen[key] || jsCount >= {$max}) return;
                     seen[key] = true;
-                    count++;
+                    jsCount++;
                     queue.push({ message: message, file: path, line: line || 0 });
                 };
                 var flush = function () {
@@ -382,9 +527,9 @@ final class JsErrors implements Check
                     var blocked = /^https?:\/\/[^\/?#]+/.exec(event.blockedURI || ''), reportOnly = event.disposition === 'report', key;
                     if (!blocked || blocked[0] === origin || !/^(https?:|$)/.test(event.sourceFile || '')) return;
                     key = event.effectiveDirective + '|' + blocked[0] + '|' + reportOnly;
-                    if (seen[key] || count >= {$max}) return;
+                    if (seen[key] || cspCount >= {$max}) return;
                     seen[key] = true;
-                    count++;
+                    cspCount++;
                     queue.push(reportOnly ? { directive: event.effectiveDirective, blocked: blocked[0], reportOnly: true } : { directive: event.effectiveDirective, blocked: blocked[0] });
                 });
                 window.addEventListener('unhandledrejection', function (event) {
