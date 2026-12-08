@@ -287,6 +287,35 @@ class JsErrorsTest extends TestCase
         ], $this->lines);
     }
 
+    public function test_browser_injected_yastatic_blocks_are_ignored(): void
+    {
+        $ignored = [
+            ['directive' => 'img-src', 'blocked' => 'https://yastatic.net'],
+            ['directive' => 'img-src', 'blocked' => 'https://YASTATIC.NET', 'reportOnly' => true],
+            ['directive' => 'script-src', 'blocked' => 'https://cdn.yastatic.net'],
+            ['directive' => 'style-src', 'blocked' => 'https://a.b.yastatic.net:443'],
+        ];
+        foreach ($ignored as $entry) {
+            for ($i = 0; $i < 5; $i++) {
+                $this->blockedBeacon($entry);
+            }
+        }
+
+        $this->assertSame([], $this->lines);
+        $this->assertSame([], $this->stored());
+
+        // Lookalike domains are still reported.
+        for ($i = 0; $i < 5; $i++) {
+            $this->blockedBeacon(['directive' => 'img-src', 'blocked' => 'https://notyastatic.net']);
+            $this->blockedBeacon(['directive' => 'img-src', 'blocked' => 'https://yastatic.net.example']);
+        }
+
+        $this->assertSame([
+            'gds-monitoring: report csp blog 1: img-src blocked https://notyastatic.net',
+            'gds-monitoring: report csp blog 1: img-src blocked https://yastatic.net.example',
+        ], $this->lines);
+    }
+
     public function test_js_ignore_filter_can_opt_out_or_ignore_extra_reports(): void
     {
         $filter = static fn (bool $ignored, string $source, string $text): bool => str_contains($text, 'noise.example');
