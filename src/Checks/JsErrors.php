@@ -16,7 +16,7 @@ use GeneroWP\Monitoring\Log;
  * before Safari 15.4, Chrome 93, Firefox 92), browser extensions, scripts from
  * other domains (their errors read only "Script error."), inline scripts
  * (GTM's custom HTML tags among them), and a visitor's dropped connection
- * rejecting a fetch().
+ * rejecting a fetch() or timing out a webpack chunk.
  *
  * A same-origin script or stylesheet that failed to load counts when the file
  * isn't on the server: a cached page naming a bundle the last deploy removed.
@@ -257,6 +257,10 @@ final class JsErrors implements Check, Scheduled
                 return;
             }
             $message = 'missing file';
+        } elseif (preg_match('/^(?:Uncaught\s+)?ChunkLoadError:.*\(timeout:/is', $message) === 1) {
+            // Webpack emits "(timeout: ...)" only when a chunk script tag times out
+            // on the visitor's connection, whereas missing/404 chunks emit "(error: ...)".
+            return;
         } elseif (trim($message) === '' || ! preg_match('#^/[^?\#]*\.js$#', $file) || self::onServer($file) !== true) {
             return;
         }
@@ -497,7 +501,7 @@ final class JsErrors implements Check, Scheduled
                 if (!Object.hasOwn || !navigator.sendBeacon || !window.JSON || window.gdsMonitoringErrors) return;
                 window.gdsMonitoringErrors = true;
                 var d = document, origin = location.origin, queue = [], seen = {}, jsCount = 0, cspCount = 0;
-                var noise = /Failed to fetch|NetworkError|Load failed|AbortError|ResizeObserver loop/i;
+                var noise = /Failed to fetch|NetworkError|Load failed|AbortError|ResizeObserver loop|^ChunkLoadError:[\s\S]*\(timeout:/i;
                 var add = function (message, file, line) {
                     message = String(message || '').replace(/^Uncaught /, '').slice(0, 300);
                     if (!message || noise.test(message) || !file || file.indexOf(origin + '/') !== 0) return;

@@ -212,6 +212,32 @@ class JsErrorsTest extends TestCase
         $this->assertSame([], $this->lines);
     }
 
+    public function test_webpack_chunk_load_timeouts_are_ignored(): void
+    {
+        $timeouts = [
+            "ChunkLoadError: Loading chunk 9626 failed.\n(timeout: https://example.org/app/themes/wp-gds-theme/build/9626.js)",
+            'ChunkLoadError: Loading chunk 41 failed. (timeout: https://example.org/app/plugins/gravityforms/assets/js/dist/41.min.js)',
+            "ChunkLoadError: Loading CSS chunk 12 failed.\n(TIMEOUT: https://example.org/app/themes/wp-gds-theme/build/12.css)",
+        ];
+        foreach ($timeouts as $message) {
+            for ($i = 0; $i < 5; $i++) {
+                $this->send($message, null, 1);
+            }
+        }
+
+        $this->assertSame([], $this->lines);
+        $this->assertSame([], $this->stored());
+
+        // Non-timeout chunk failures (e.g. 404/error after a deploy) are still reported.
+        for ($i = 0; $i < 5; $i++) {
+            $this->send("ChunkLoadError: Loading chunk 9626 failed.\n(error: https://example.org/app/themes/wp-gds-theme/build/9626.js)", null, 1);
+        }
+
+        $this->assertSame([
+            'gds-monitoring: report js blog 1: ChunkLoadError: Loading chunk 9626 failed. (error: https://e at plugins/gds-monitoring/tests/e2e/throws.js:1',
+        ], $this->lines);
+    }
+
     /** @param  array<string,string|bool>  $entry */
     private function blockedBeacon(array $entry): void
     {
