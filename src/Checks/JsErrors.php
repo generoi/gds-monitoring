@@ -12,8 +12,8 @@ use GeneroWP\Monitoring\Log;
  * again for 12 h.
  *
  * Only errors in a same-origin .js file that is on the server count. Left
- * out: browsers older than the site's build target (missing Object.hasOwn:
- * before Safari 15.4, Chrome 93, Firefox 92), browser extensions, scripts from
+ * out: browsers older than the site's build target (missing Object.groupBy:
+ * before Safari 17.4, Chrome 117, Firefox 119), browser extensions, scripts from
  * other domains (their errors read only "Script error."), inline scripts
  * (GTM's custom HTML tags among them), and a visitor's dropped connection
  * rejecting a fetch().
@@ -494,7 +494,7 @@ final class JsErrors implements Check, Scheduled
 
         return <<<JS
             (function () {
-                if (!Object.hasOwn || !navigator.sendBeacon || !window.JSON || window.gdsMonitoringErrors) return;
+                if (!Object.groupBy || !navigator.sendBeacon || !window.JSON || window.gdsMonitoringErrors) return;
                 window.gdsMonitoringErrors = true;
                 var d = document, origin = location.origin, queue = [], seen = {}, jsCount = 0, cspCount = 0;
                 var noise = /Failed to fetch|NetworkError|Load failed|AbortError|ResizeObserver loop/i;

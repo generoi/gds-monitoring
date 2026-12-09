@@ -420,7 +420,7 @@ class JsErrorsTest extends TestCase
         $head = get_echo('wp_head');
 
         $this->assertStringContainsString(JsErrors::PARAM, $head);
-        $this->assertStringContainsString('!Object.hasOwn', $head);
+        $this->assertStringContainsString('!Object.groupBy', $head);
         $this->assertStringContainsString('.slice(0, 500)', $head);
         $this->assertStringContainsString('jsCount', $head);
         $this->assertStringContainsString('cspCount', $head);
