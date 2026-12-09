@@ -61,6 +61,7 @@ class SpamEntriesTest extends TestCase
         return [
             'honeypot filled' => ['Honeypot Spam Filter', 'The honeypot input is not empty.'],
             'no version_hash' => ['Honeypot Spam Filter', 'The version_hash was not included in the submission.'],
+            'source URL mismatch' => ['Honeypot Spam Filter', 'The source URL does not match the expected URL.'],
             'speed check' => ['Honeypot Spam Filter', '1 of 3 submissions met the speed check threshold (500 ms). Min required: 2. All speeds (ms): 120, 90, 800.'],
             'reCAPTCHA low score' => ['reCAPTCHA', 'Score of 0.1 is less than or equal to the threshold of 0.5.'],
             'ALTCHA rate limit' => ['ALTCHA', 'The submission rate limit for this IP address was exceeded.'],
@@ -85,6 +86,7 @@ class SpamEntriesTest extends TestCase
         return [
             'no version_hash' => ['The version_hash was not included in the submission.'],
             'no submission speeds' => ['The gform_submission_speeds input is empty or invalid.'],
+            'source URL mismatch' => ['The source URL does not match the expected URL.'],
         ];
     }
 

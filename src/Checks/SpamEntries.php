@@ -72,6 +72,7 @@ final class SpamEntries implements Check
             __('The honeypot input is not empty.', 'gravityforms'),
             __('The version_hash was not included in the submission.', 'gravityforms'),
             __('The gform_submission_speeds input is empty or invalid.', 'gravityforms'),
+            __('The source URL does not match the expected URL.', 'gravityforms'),
             __('%1$d of %2$d submissions met the speed check threshold (%3$d ms). Min required: %4$d. All speeds (ms): %5$s.', 'gravityforms'),
             __('Suspicious activity detected: multiple submissions from the same IP address and User-Agent, all at the same submission speed.', 'gravityforms'),
             __('Score of %1$s is less than or equal to the threshold of %2$s.', 'gravityformsrecaptcha'),
@@ -90,6 +91,7 @@ final class SpamEntries implements Check
         return [
             __('The version_hash was not included in the submission.', 'gravityforms'),
             __('The gform_submission_speeds input is empty or invalid.', 'gravityforms'),
+            __('The source URL does not match the expected URL.', 'gravityforms'),
         ];
     }
 
