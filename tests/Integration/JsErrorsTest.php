@@ -316,6 +316,32 @@ class JsErrorsTest extends TestCase
         ], $this->lines);
     }
 
+    public function test_browser_injected_google_translate_blocks_are_ignored(): void
+    {
+        $ignored = [
+            ['directive' => 'style-src-elem', 'blocked' => 'https://translate.googleapis.com'],
+            ['directive' => 'script-src-elem', 'blocked' => 'https://translate.googleapis.com', 'reportOnly' => true],
+            ['directive' => 'connect-src', 'blocked' => 'https://translate-pa.googleapis.com'],
+        ];
+        foreach ($ignored as $entry) {
+            for ($i = 0; $i < 5; $i++) {
+                $this->blockedBeacon($entry);
+            }
+        }
+
+        $this->assertSame([], $this->lines);
+        $this->assertSame([], $this->stored());
+
+        // Legitimate www.gstatic.com blocks (non-translate paths, e.g. reCAPTCHA) are still reported.
+        for ($i = 0; $i < 5; $i++) {
+            $this->blockedBeacon(['directive' => 'style-src-elem', 'blocked' => 'https://www.gstatic.com']);
+        }
+
+        $this->assertSame([
+            'gds-monitoring: report csp blog 1: style-src-elem blocked https://www.gstatic.com',
+        ], $this->lines);
+    }
+
     public function test_js_ignore_filter_can_opt_out_or_ignore_extra_reports(): void
     {
         $filter = static fn (bool $ignored, string $source, string $text): bool => str_contains($text, 'noise.example');
@@ -424,6 +450,7 @@ class JsErrorsTest extends TestCase
         $this->assertStringContainsString('.slice(0, 500)', $head);
         $this->assertStringContainsString('jsCount', $head);
         $this->assertStringContainsString('cspCount', $head);
+        $this->assertStringContainsString('translate_http', $head);
     }
 
     public function test_unknown_csp_directives_are_rejected(): void
