@@ -338,7 +338,13 @@ class JsErrorsTest extends TestCase
         $prev = $_SERVER['HTTP_USER_AGENT'] ?? null;
 
         try {
-            foreach (['Mozilla/5.0 (compatible; Baiduspider-render/2.0; +http://www.baidu.com/search/spider.html)', 'Googlebot/2.1', 'Bytespider'] as $ua) {
+            foreach ([
+                'Mozilla/5.0 (compatible; Baiduspider-render/2.0; +http://www.baidu.com/search/spider.html)',
+                'Googlebot/2.1',
+                'Bytespider',
+                'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36',
+                'PhantomJS/2.1.1',
+            ] as $ua) {
                 $_SERVER['HTTP_USER_AGENT'] = $ua;
                 for ($i = 0; $i < 5; $i++) {
                     $this->blockedBeacon(['directive' => 'font-src', 'blocked' => 'https://fonts.gstatic.com', 'reportOnly' => true]);

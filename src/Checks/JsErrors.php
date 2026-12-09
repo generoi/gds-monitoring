@@ -155,14 +155,14 @@ final class JsErrors implements Check, Scheduled
     }
 
     /**
-     * Ignore beacons from search crawlers/spiders (non-standard renderers),
-     * cross-origin requests, and plain-HTTP requests on an HTTPS site (where an
-     * HTTPS CSP is mismatched).
+     * Ignore beacons from search crawlers/spiders and headless scanners
+     * (non-standard renderers), cross-origin requests, and plain-HTTP requests
+     * on an HTTPS site (where an HTTPS CSP is mismatched).
      */
     private static function ignoredRequest(): bool
     {
         $ua = is_string($_SERVER['HTTP_USER_AGENT'] ?? null) ? $_SERVER['HTTP_USER_AGENT'] : '';
-        if ($ua !== '' && preg_match('/bot|crawl|spider|slurp|lighthouse/i', $ua)) {
+        if ($ua !== '' && preg_match('/bot|crawl|spider|slurp|lighthouse|headlesschrome|phantomjs|playwright|puppeteer/i', $ua)) {
             return true;
         }
 

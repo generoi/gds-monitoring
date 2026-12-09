@@ -8,6 +8,9 @@ import { lines, setup } from './wp';
  * the site's CSP blocks, the same way.
  */
 test.describe.configure({ mode: 'serial' });
+test.use({
+    userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+});
 
 function testPage(param = 'gds_e2e_throw'): string {
     const url = new URL(setup().page);
