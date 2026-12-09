@@ -109,8 +109,8 @@ most 10 lines per 12 h, then one saying the rest weren't reported, so made-up
 beacons can't fill the store or the log.
 
 Only an error whose script is a same-origin `.js` file is sent. Not sent:
-browsers older than the site's build target (without `Object.hasOwn`, i.e.
-before Safari 15.4, Chrome 93 and Firefox 92), browser extensions, scripts from
+browsers older than the site's build target (without `Object.groupBy`, i.e.
+before Safari 17.4, Chrome 117 and Firefox 119), browser extensions, scripts from
 other domains (a third-party tag's error reads only "Script error." and isn't
 ours to fix), inline scripts (GTM's custom HTML tags among them, and extensions
 that inject theirs: the browser names the page as the file for both), and

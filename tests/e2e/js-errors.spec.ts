@@ -65,14 +65,14 @@ test('a request the CSP blocked is reported once; a report-only one apart', asyn
     ]);
 });
 
-test('an older browser without Object.hasOwn sends no beacons', async ({ page }) => {
+test('an older browser without Object.groupBy sends no beacons', async ({ page }) => {
     const url = throwingPage();
     let beacons = 0;
     page.on('request', (request) => {
         if (request.url().includes('gds-monitoring-js-error')) beacons++;
     });
     await page.addInitScript(() => {
-        delete (Object as { hasOwn?: unknown }).hasOwn;
+        delete (Object as { groupBy?: unknown }).groupBy;
     });
 
     for (let i = 0; i < 6; i++) {
