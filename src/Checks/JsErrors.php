@@ -301,7 +301,12 @@ final class JsErrors implements Check, Scheduled
         }
 
         // Yandex Browser injects assets from yastatic.net and its subdomains into visited pages.
-        return preg_match('#^https?://(?:[a-z0-9-]+\.)*yastatic\.net(?::\d{1,5})?$#i', $blocked) === 1;
+        if (preg_match('#^https?://(?:[a-z0-9-]+\.)*yastatic\.net(?::\d{1,5})?$#i', $blocked) === 1) {
+            return true;
+        }
+
+        // Browser built-in Google Translate injects translate*.googleapis.com requests.
+        return preg_match('#^https?://translate(?:-pa)?\.googleapis\.com(?::\d{1,5})?$#i', $blocked) === 1;
     }
 
     /**
@@ -498,6 +503,7 @@ final class JsErrors implements Check, Scheduled
                 window.gdsMonitoringErrors = true;
                 var d = document, origin = location.origin, queue = [], seen = {}, jsCount = 0, cspCount = 0;
                 var noise = /Failed to fetch|NetworkError|Load failed|AbortError|ResizeObserver loop/i;
+                var cspNoise = /^https?:\/\/(?:www\.gstatic\.com\/_\/translate_http\/|translate(?:-pa)?\.googleapis\.com(?:\/|$))/i;
                 var add = function (message, file, line) {
                     message = String(message || '').replace(/^Uncaught /, '').slice(0, 300);
                     if (!message || noise.test(message) || !file || file.indexOf(origin + '/') !== 0) return;
@@ -524,8 +530,8 @@ final class JsErrors implements Check, Scheduled
                     else if (el === window) add(event.message, event.filename, event.lineno);
                 }, true);
                 d.addEventListener('securitypolicyviolation', function (event) {
-                    var blocked = /^https?:\/\/[^\/?#]+/.exec(event.blockedURI || ''), reportOnly = event.disposition === 'report', key;
-                    if (!blocked || blocked[0] === origin || !/^(https?:|$)/.test(event.sourceFile || '')) return;
+                    var uri = event.blockedURI || '', blocked = /^https?:\/\/[^\/?#]+/.exec(uri), reportOnly = event.disposition === 'report', key;
+                    if (!blocked || blocked[0] === origin || cspNoise.test(uri) || !/^(https?:|$)/.test(event.sourceFile || '')) return;
                     key = event.effectiveDirective + '|' + blocked[0] + '|' + reportOnly;
                     if (seen[key] || cspCount >= {$max}) return;
                     seen[key] = true;
