@@ -493,7 +493,7 @@ final class JsErrors implements Check, Scheduled
      */
     private function script(): string
     {
-        $url = wp_json_encode(wp_parse_url(home_url('/'), PHP_URL_PATH).'?'.self::PARAM);
+        $query = wp_json_encode('?'.self::PARAM);
         $missing = wp_json_encode(self::MISSING);
         $max = self::PER_PAGE;
 
@@ -516,7 +516,7 @@ final class JsErrors implements Check, Scheduled
                 };
                 var flush = function () {
                     if (!queue.length) return;
-                    navigator.sendBeacon({$url}, new Blob([JSON.stringify({ errors: queue })], { type: 'text/plain' }));
+                    navigator.sendBeacon(location.pathname + {$query}, new Blob([JSON.stringify({ errors: queue })], { type: 'text/plain' }));
                     queue = [];
                 };
                 d.addEventListener('visibilitychange', function () {
