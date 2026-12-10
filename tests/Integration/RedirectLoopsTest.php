@@ -149,7 +149,7 @@ class RedirectLoopsTest extends TestCase
         $this->assertSame([], $this->redirectLines());
     }
 
-    public function test_hourly_check_reports_http_options_and_polylang_urls_on_https_site(): void
+    public function test_hourly_check_reports_http_options_and_dedups_polylang_urls_when_home_is_http(): void
     {
         $this->setRequest('GET', 'snellmanpetfood.com', '/', true);
         (new RedirectLoops)->recordHttps();
@@ -165,6 +165,22 @@ class RedirectLoopsTest extends TestCase
 
         $this->assertSame([
             'gds-monitoring: report redirect blog 1: http home, siteurl option on https site: http://snellmanpetfood.com',
+        ], $this->redirectLines());
+    }
+
+    public function test_hourly_check_reports_stale_http_polylang_urls_when_home_is_https(): void
+    {
+        $this->setRequest('GET', 'snellmanpetfood.com', '/', true);
+        (new RedirectLoops)->recordHttps();
+        $this->overrideSiteUrls('https://snellmanpetfood.com', 'https://snellmanpetfood.com/wp');
+        set_transient(RedirectLoops::PLL_TRANSIENT, [
+            ['slug' => 'fi', 'home_url' => 'http://snellmanpetfood.com/', 'search_url' => 'http://snellmanpetfood.com/'],
+            ['slug' => 'sv', 'home_url' => 'http://snellmanpetfood.com/sv/', 'search_url' => 'http://snellmanpetfood.com/sv/'],
+        ]);
+
+        Plugin::schedule()->run(time());
+
+        $this->assertSame([
             'gds-monitoring: report redirect blog 1: http url in pll_languages_list (2): http://snellmanpetfood.com/',
         ], $this->redirectLines());
     }

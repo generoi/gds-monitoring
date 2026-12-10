@@ -31,12 +31,12 @@ class FormSilenceTest extends TestCase
     }
 
     /**
-     * A form tripping the silence rule.
+     * A form tripping the silence rule (over >30 days of regular entries).
      */
     private function quietForm(int $now): int
     {
         $formId = $this->form();
-        $this->history($formId, $now, 20, 2 * HOUR_IN_SECONDS, 3 * DAY_IN_SECONDS);
+        $this->history($formId, $now, 18, 2 * DAY_IN_SECONDS, 5 * DAY_IN_SECONDS);
 
         return $formId;
     }
@@ -46,11 +46,11 @@ class FormSilenceTest extends TestCase
         $now = time();
         $formId = $this->form();
         $this->place($formId);
-        $this->history($formId, $now, 20, 2 * HOUR_IN_SECONDS, 3 * DAY_IN_SECONDS);
+        $this->history($formId, $now, 18, 2 * DAY_IN_SECONDS, 5 * DAY_IN_SECONDS);
 
         (new FormSilence)->run($now);
 
-        $this->assertSame(["gds-monitoring: report gform blog 1: silent form {$formId}: no entry for 72 h, longest gap in 90 days 2 h"], $this->lines);
+        $this->assertSame(["gds-monitoring: report gform blog 1: silent form {$formId}: no entry for 120 h, longest gap in 90 days 48 h"], $this->lines);
     }
 
     public function test_a_quiet_spell_like_earlier_ones_is_not(): void
@@ -82,7 +82,20 @@ class FormSilenceTest extends TestCase
     {
         $now = time();
         $formId = $this->form();
-        $this->history($formId, $now, 9, HOUR_IN_SECONDS, 10 * DAY_IN_SECONDS);
+        $this->place($formId);
+        $this->history($formId, $now, 9, 4 * DAY_IN_SECONDS, 10 * DAY_IN_SECONDS);
+
+        (new FormSilence)->run($now);
+
+        $this->assertSame([], $this->lines);
+    }
+
+    public function test_a_new_form_with_short_history_span_is_not_judged(): void
+    {
+        $now = time();
+        $formId = $this->form();
+        $this->place($formId);
+        $this->history($formId, $now, 12, DAY_IN_SECONDS, 9 * DAY_IN_SECONDS);
 
         (new FormSilence)->run($now);
 
@@ -95,12 +108,11 @@ class FormSilenceTest extends TestCase
     public function test_spam_and_inactive_forms_dont_count(): void
     {
         $now = time();
-        $formId = $this->form();
+        $formId = $this->quietForm($now);
         $this->place($formId);
-        $this->history($formId, $now, 20, 2 * HOUR_IN_SECONDS, 3 * DAY_IN_SECONDS);
         $this->entry($formId, $now - HOUR_IN_SECONDS, 'spam');
-        $inactive = $this->form();
-        $this->history($inactive, $now, 20, 2 * HOUR_IN_SECONDS, 3 * DAY_IN_SECONDS);
+        $inactive = $this->quietForm($now);
+        $this->place($inactive);
         \GFAPI::update_form_property($inactive, 'is_active', 0);
 
         (new FormSilence)->run($now);
@@ -137,9 +149,8 @@ class FormSilenceTest extends TestCase
     public function test_a_lasting_silence_is_logged_twice_a_day(): void
     {
         $now = time();
-        $formId = $this->form();
+        $formId = $this->quietForm($now);
         $this->place($formId);
-        $this->history($formId, $now, 20, 2 * HOUR_IN_SECONDS, 3 * DAY_IN_SECONDS);
 
         for ($hour = 0; $hour < 24; $hour++) {
             (new FormSilence)->run($now + $hour * HOUR_IN_SECONDS);
@@ -219,6 +230,28 @@ class FormSilenceTest extends TestCase
         (new FormSilence)->run($now);
 
         $this->assertCount(1, $this->lines);
+    }
+
+    /**
+     * A form removed from post_content still has views from before it was
+     * removed; once those views are older than VIEW_WINDOW it is not placed.
+     */
+    public function test_a_form_with_only_stale_views_is_not_placed(): void
+    {
+        global $wpdb;
+
+        $now = time();
+        $formId = $this->quietForm($now);
+        \GFFormsModel::insert_form_view($formId);
+        $wpdb->update(
+            \GFFormsModel::get_form_view_table_name(),
+            ['date_created' => gmdate('Y-m-d H:i:s', $now - 10 * DAY_IN_SECONDS)],
+            ['form_id' => $formId]
+        );
+
+        (new FormSilence)->run($now);
+
+        $this->assertSame([], $this->lines);
     }
 
     /**
