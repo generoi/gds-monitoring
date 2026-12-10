@@ -499,7 +499,7 @@ final class JsErrors implements Check, Scheduled
 
         return <<<JS
             (function () {
-                if (!Object.groupBy || !navigator.sendBeacon || !window.JSON || window.gdsMonitoringErrors) return;
+                if (navigator.webdriver || !Object.groupBy || !navigator.sendBeacon || !window.JSON || window.gdsMonitoringErrors) return;
                 window.gdsMonitoringErrors = true;
                 var d = document, origin = location.origin, queue = [], seen = {}, jsCount = 0, cspCount = 0;
                 var noise = /Failed to fetch|NetworkError|Load failed|AbortError|ResizeObserver loop/i;

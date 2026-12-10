@@ -26,6 +26,9 @@ const throwingPage = () => testPage();
  * told it's being left (pagehide) while it's still open.
  */
 async function visit(page: Page, url: string): Promise<void> {
+    await page.addInitScript(() => {
+        Object.defineProperty(navigator, 'webdriver', { get: () => false });
+    });
     for (let i = 0; i < 6; i++) {
         await page.goto(url);
         await page.waitForLoadState('load');
@@ -72,7 +75,25 @@ test('an older browser without Object.groupBy sends no beacons', async ({ page }
         if (request.url().includes('gds-monitoring-js-error')) beacons++;
     });
     await page.addInitScript(() => {
+        Object.defineProperty(navigator, 'webdriver', { get: () => false });
         delete (Object as { groupBy?: unknown }).groupBy;
+    });
+
+    for (let i = 0; i < 6; i++) {
+        await page.goto(url);
+        await page.waitForLoadState('load');
+        await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+    }
+
+    expect(beacons).toBe(0);
+    expect(lines()).toEqual([]);
+});
+
+test('an automated browser with navigator.webdriver sends no beacons', async ({ page }) => {
+    const url = throwingPage();
+    let beacons = 0;
+    page.on('request', (request) => {
+        if (request.url().includes('gds-monitoring-js-error')) beacons++;
     });
 
     for (let i = 0; i < 6; i++) {
