@@ -3,14 +3,19 @@
 namespace GeneroWP\Monitoring;
 
 /**
- * Local, bounded, crash-safe Event buffer backed by a single JSON file with
- * flock(). Deduplicates identical events by signature so an error storm
- * collapses into a counter increment instead of flooding disk or HTTP workers,
- * and still works when MySQL or Redis is unreachable.
+ * Local, bounded, crash-safe Event buffer backed by an append-only NDJSON file.
+ *
+ * Writes are a single O_APPEND (`FILE_APPEND | LOCK_EX`) with zero reads or
+ * re-encoding, capped at MAX_BYTES so an error storm can never stall workers or
+ * fill disk. drain() atomically renames the file to a private draining path and
+ * deduplicates events by signature in memory with zero lock contention against
+ * incoming requests.
  */
 final class Buffer
 {
     public const MAX_BUCKETS = 100;
+
+    public const MAX_BYTES = 262144; // 256 KB storm cap
 
     public const MAX_AGE = 24 * 3600;
 
@@ -22,53 +27,58 @@ final class Buffer
     }
 
     /**
-     * Merge an Event into the buffer by signature. Returns true when this
-     * signature was not already waiting in the buffer.
+     * Append one Event line to the buffer. Returns false if the buffer has hit
+     * MAX_BYTES (storm cap) or could not be written.
      */
     public function record(Event $event, int $now = 0): bool
     {
-        $now = $now ?: time();
-        $isNew = false;
+        $path = $this->file();
+        if (! self::ensureDir($path)) {
+            return false;
+        }
 
-        $this->withLock(function (array $buckets) use ($event, $now, &$isNew): array {
-            $buckets = self::prune($buckets, $now);
-            $sig = $event->signature;
+        clearstatcache(true, $path);
+        if (is_file($path) && (int) @filesize($path) >= self::MAX_BYTES) {
+            return false;
+        }
 
-            if (isset($buckets[$sig])) {
-                $buckets[$sig] = $buckets[$sig]->merge($event);
-            } else {
-                $isNew = true;
-                $buckets[$sig] = $event;
-            }
+        $encoded = json_encode($event->toArray(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        if (! is_string($encoded)) {
+            return false;
+        }
 
-            return self::cap($buckets);
-        });
-
-        return $isNew;
+        return @file_put_contents($path, $encoded."\n", FILE_APPEND | LOCK_EX) !== false;
     }
 
     /**
-     * Atomically take all pending events and clear the buffer.
+     * Atomically swap out the buffer file via rename() and return deduplicated,
+     * pruned Events without holding a lock during parsing or HTTP delivery.
      *
      * @return list<Event>
      */
     public function drain(int $now = 0): array
     {
-        $now = $now ?: time();
-        $drained = [];
-
-        $this->withLock(function (array $buckets) use ($now, &$drained): array {
-            $drained = array_values(self::prune($buckets, $now));
-
+        $path = $this->file();
+        clearstatcache(true, $path);
+        if (! is_file($path)) {
             return [];
-        });
+        }
 
-        return $drained;
+        $draining = $path.'.drain.'.getmypid().'.'.bin2hex(random_bytes(4));
+        if (! @rename($path, $draining)) {
+            return [];
+        }
+
+        try {
+            return $this->readCollapsed($draining, $now ?: time());
+        } finally {
+            @unlink($draining);
+        }
     }
 
     /**
-     * Put events back into the buffer after a failed delivery, merging with any
-     * new occurrences recorded while the request was in flight.
+     * Append failed-to-deliver Events back to the buffer (already collapsed),
+     * dropping stale rows and respecting MAX_BYTES.
      *
      * @param  list<Event>  $events
      */
@@ -78,39 +88,57 @@ final class Buffer
             return;
         }
 
+        $path = $this->file();
+        if (! self::ensureDir($path)) {
+            return;
+        }
+
         $now = $now ?: time();
+        $buckets = [];
+        foreach ($events as $event) {
+            $sig = $event->signature;
+            $buckets[$sig] = isset($buckets[$sig]) ? $buckets[$sig]->merge($event) : $event;
+        }
+        $buckets = self::cap(self::prune($buckets, $now));
+        if ($buckets === []) {
+            return;
+        }
 
-        $this->withLock(function (array $buckets) use ($events, $now): array {
-            $buckets = self::prune($buckets, $now);
-
-            foreach ($events as $event) {
-                $sig = $event->signature;
-                $buckets[$sig] = isset($buckets[$sig])
-                    ? $event->merge($buckets[$sig])
-                    : $event;
+        $lines = [];
+        foreach ($buckets as $event) {
+            $encoded = json_encode($event->toArray(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            if (is_string($encoded)) {
+                $lines[] = $encoded;
             }
+        }
+        if ($lines === []) {
+            return;
+        }
 
-            return self::cap($buckets);
-        });
+        $chunk = implode("\n", $lines)."\n";
+        clearstatcache(true, $path);
+        $currentSize = is_file($path) ? (int) @filesize($path) : 0;
+        if ($currentSize + strlen($chunk) > self::MAX_BYTES) {
+            return;
+        }
+
+        @file_put_contents($path, $chunk, FILE_APPEND | LOCK_EX);
     }
 
     /**
-     * Read pending events without clearing them.
+     * Read and collapse pending Events without clearing the buffer.
      *
      * @return list<Event>
      */
     public function peek(int $now = 0): array
     {
-        $now = $now ?: time();
-        $result = [];
+        $path = $this->file();
+        clearstatcache(true, $path);
+        if (! is_file($path)) {
+            return [];
+        }
 
-        $this->withLock(function (array $buckets) use ($now, &$result): array {
-            $result = array_values(self::prune($buckets, $now));
-
-            return $buckets;
-        }, write: false);
-
-        return $result;
+        return $this->readCollapsed($path, $now ?: time());
     }
 
     public function clear(): void
@@ -127,73 +155,46 @@ final class Buffer
     }
 
     /**
-     * @param  callable(array<string, Event>): array<string, Event>  $fn
+     * @return list<Event>
      */
-    private function withLock(callable $fn, bool $write = true): void
+    private function readCollapsed(string $path, int $now): array
     {
-        $path = $this->file();
-        $dir = dirname($path);
-        if (! is_dir($dir) && ! @mkdir($dir, 0750, true) && ! is_dir($dir)) {
-            return;
-        }
-
-        $fp = @fopen($path, $write ? 'c+' : 'r');
+        $fp = @fopen($path, 'r');
         if ($fp === false) {
-            return;
+            return [];
         }
 
+        /** @var array<string, Event> $buckets */
+        $buckets = [];
         try {
-            $mode = $write ? LOCK_EX : LOCK_SH;
-            if (! @flock($fp, $mode)) {
-                return;
-            }
-
-            $raw = stream_get_contents($fp);
-            $buckets = self::decode(is_string($raw) ? $raw : '');
-            $next = $fn($buckets);
-
-            if ($write) {
-                $serialized = array_map(static fn (Event $e): array => $e->toArray(), $next);
-                $encoded = json_encode($serialized, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-                if (is_string($encoded)) {
-                    rewind($fp);
-                    ftruncate($fp, 0);
-                    fwrite($fp, $encoded);
-                    fflush($fp);
+            while (($line = fgets($fp)) !== false) {
+                $line = trim($line);
+                if ($line === '') {
+                    continue;
                 }
+                $row = json_decode($line, true);
+                if (! is_array($row)) {
+                    continue;
+                }
+                $event = Event::fromArray($row);
+                if ($event === null) {
+                    continue;
+                }
+                $sig = $event->signature;
+                $buckets[$sig] = isset($buckets[$sig]) ? $buckets[$sig]->merge($event) : $event;
             }
         } finally {
-            @flock($fp, LOCK_UN);
             @fclose($fp);
         }
+
+        return array_values(self::cap(self::prune($buckets, $now)));
     }
 
-    /**
-     * @return array<string, Event>
-     */
-    private static function decode(string $raw): array
+    private static function ensureDir(string $path): bool
     {
-        if (trim($raw) === '') {
-            return [];
-        }
+        $dir = dirname($path);
 
-        $data = json_decode($raw, true);
-        if (! is_array($data)) {
-            return [];
-        }
-
-        $out = [];
-        foreach ($data as $key => $row) {
-            if (! is_string($key) || ! is_array($row)) {
-                continue;
-            }
-            $event = Event::fromArray($row);
-            if ($event !== null) {
-                $out[$key] = $event;
-            }
-        }
-
-        return $out;
+        return is_dir($dir) || @mkdir($dir, 0750, true) || is_dir($dir);
     }
 
     /**

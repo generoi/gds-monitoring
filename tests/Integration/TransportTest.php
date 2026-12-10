@@ -66,7 +66,7 @@ class TransportTest extends TestCase
         $e2 = Event::create('sig-a', 'php_error', 'php', 'fatal', 'Boom', 1_700_000_120);
 
         $this->assertTrue($buffer->record($e1, 1_700_000_000));
-        $this->assertFalse($buffer->record($e2, 1_700_000_120));
+        $this->assertTrue($buffer->record($e2, 1_700_000_120));
 
         $drained = $buffer->drain(1_700_000_120);
         $this->assertCount(1, $drained);
@@ -74,6 +74,25 @@ class TransportTest extends TestCase
         $this->assertSame('2023-11-14T22:13:20Z', $drained[0]->firstSeen);
         $this->assertSame('2023-11-14T22:15:20Z', $drained[0]->lastSeen);
         $this->assertSame([], $buffer->peek(1_700_000_120));
+        $this->assertFileDoesNotExist($buffer->file());
+    }
+
+    public function test_buffer_stops_appending_at_storm_cap(): void
+    {
+        $buffer = $this->http->buffer();
+        file_put_contents($buffer->file(), str_repeat(' ', Buffer::MAX_BYTES));
+
+        $event = Event::create('sig-storm', 'php_error', 'php', 'fatal', 'Storm', 1_700_000_000);
+        $this->assertFalse($buffer->record($event, 1_700_000_000));
+    }
+
+    public function test_captures_logged_errors_is_false_when_unconfigured(): void
+    {
+        $this->assertFalse(Plugin::capturesLoggedErrors());
+
+        add_filter('gds/monitoring/endpoint', fn () => 'https://tools.example.com/api/monitoring/ingest');
+        add_filter('gds/monitoring/token', fn () => 'site-write-token');
+        $this->assertTrue(Plugin::capturesLoggedErrors());
     }
 
     public function test_http_transport_posts_bearer_payload_and_clears_buffer(): void

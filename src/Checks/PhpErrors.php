@@ -33,6 +33,10 @@ final class PhpErrors implements Check
 
     public function register(): void
     {
+        if (! Plugin::capturesLoggedErrors()) {
+            return;
+        }
+
         $this->reserve = str_repeat('x', self::RESERVE_BYTES);
         register_shutdown_function([$this, 'onShutdown']);
     }

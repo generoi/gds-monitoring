@@ -193,11 +193,11 @@ fans out to the active `Transport` adapters (`src/Transports/`, filterable via
   Set `GDS_MONITORING_WRITE_LOG="false"` once HTTP push replaces log scraping.
 - **`HttpTransport`** (active when `GDS_MONITORING_ENDPOINT` and
   `GDS_MONITORING_TOKEN` are set via Bedrock `.env`, constants, or filters):
-  buffers events in a `flock`-locked local JSON ring buffer (works when
-  MySQL/Redis are down, deduplicates by `signature`, capped at 100 buckets /
-  24 h) and pushes JSON batches every 5 minutes via WP-Cron, with a
-  rate-limited fast-flush (once per 60 s, 2 s timeout, after
-  `fastcgi_finish_request()`) for brand-new fatals.
+  appends events to a local NDJSON buffer (works when MySQL/Redis are down,
+  capped at 256 KB so storms never stall workers) and atomically `rename()`s
+  and deduplicates it every 5 minutes via WP-Cron (capped at 100 buckets /
+  24 h), with an APCu-gated rate-limited fast-flush (once per 60 s, 2 s
+  timeout, after `fastcgi_finish_request()`) for brand-new fatals.
 
 ```env
 GDS_MONITORING_ENDPOINT="https://tools.example/api/monitoring/ingest"

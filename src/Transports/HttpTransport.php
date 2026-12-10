@@ -26,6 +26,9 @@ final class HttpTransport implements Transport
 
     private bool $fastFlushArmed = false;
 
+    /** @var array<string, true> */
+    private array $seenInRequest = [];
+
     public function __construct(?Buffer $buffer = null)
     {
         $this->buffer = $buffer ?? new Buffer;
@@ -61,7 +64,7 @@ final class HttpTransport implements Transport
 
     public function ensure(): void
     {
-        if (! Config::isConfigured()) {
+        if (wp_doing_ajax() || ! Config::isConfigured()) {
             return;
         }
 
@@ -77,9 +80,9 @@ final class HttpTransport implements Transport
         }
 
         $now = $now ?: time();
-        $isNew = $this->buffer->record($event, $now);
+        $written = $this->buffer->record($event, $now);
 
-        if ($event->urgent && $isNew && ! $this->fastFlushArmed) {
+        if ($written && $event->urgent && ! $this->fastFlushArmed && $this->isNewSignature($event->signature)) {
             $this->fastFlushArmed = true;
             register_shutdown_function([$this, 'fastFlush']);
         }
@@ -176,8 +179,31 @@ final class HttpTransport implements Transport
         return false;
     }
 
+    /**
+     * O(1) check whether this signature was recently fast-flushed. Uses APCu
+     * when available in PHP-FPM (zero disk I/O); otherwise falls back to
+     * per-request dedupe plus the 60 s fastFlush cooldown.
+     */
+    private function isNewSignature(string $signature): bool
+    {
+        if (isset($this->seenInRequest[$signature])) {
+            return false;
+        }
+        $this->seenInRequest[$signature] = true;
+
+        if (function_exists('apcu_enabled') && apcu_enabled() && function_exists('apcu_add')) {
+            return (bool) apcu_add('gds_mon_sig:'.$signature, 1, self::FAST_FLUSH_COOLDOWN);
+        }
+
+        return true;
+    }
+
     private function allowFastFlush(int $now): bool
     {
+        if (function_exists('apcu_enabled') && apcu_enabled() && function_exists('apcu_add')) {
+            return (bool) apcu_add('gds_mon_fast_flush:'.md5($this->buffer->file()), 1, self::FAST_FLUSH_COOLDOWN);
+        }
+
         $stamp = $this->buffer->file().'.flush';
         $mtime = is_file($stamp) ? (int) @filemtime($stamp) : 0;
         if ($mtime > 0 && ($now - $mtime) < self::FAST_FLUSH_COOLDOWN) {

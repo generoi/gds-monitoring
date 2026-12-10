@@ -70,7 +70,7 @@ final class Config
         $raw = self::setting('GDS_MONITORING_BUFFER_FILE');
         if ($raw === '') {
             $hash = substr(sha1(defined('ABSPATH') ? ABSPATH : __DIR__), 0, 12);
-            $raw = rtrim(sys_get_temp_dir(), '/')."/gds-monitoring-{$hash}.json";
+            $raw = rtrim(sys_get_temp_dir(), '/')."/gds-monitoring-{$hash}.ndjson";
         }
 
         $path = apply_filters('gds/monitoring/buffer_file', $raw);

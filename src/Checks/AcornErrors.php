@@ -27,7 +27,7 @@ final class AcornErrors implements Check
 
     public function attach(): void
     {
-        if (! function_exists('Roots\\app')) {
+        if (! Plugin::capturesLoggedErrors() || ! function_exists('Roots\\app')) {
             return;
         }
 

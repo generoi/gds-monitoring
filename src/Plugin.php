@@ -129,6 +129,32 @@ final class Plugin
     }
 
     /**
+     * True when at least one active transport consumes events that PHP or Acorn
+     * already wrote to error_log (i.e. HttpTransport when configured, or any
+     * custom Transport). Lets PhpErrors and AcornErrors stay zero-cost on sites
+     * running error_log-only.
+     */
+    public static function capturesLoggedErrors(): bool
+    {
+        foreach (self::transports() as $transport) {
+            if ($transport instanceof ErrorLogTransport) {
+                continue;
+            }
+            if ($transport instanceof HttpTransport) {
+                if (Config::isConfigured()) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
      * Emit an Event to every active transport.
      */
     public static function emit(Event $event, int $now = 0): void
