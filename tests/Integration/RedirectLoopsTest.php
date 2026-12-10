@@ -137,10 +137,18 @@ class RedirectLoopsTest extends TestCase
         $this->assertSame([], $this->redirectLines());
     }
 
-    public function test_http_host_original_is_used_when_sunrise_rewrites_http_host(): void
+    public function test_redirect_host_filter_overrides_current_host_for_domain_aliases(): void
     {
         $this->setRequest('GET', 'www.beamex.com', '/fi/tuotteet/?utm_source=monitoring', true);
-        $_SERVER['HTTP_HOST_ORIGINAL'] = 'www.beamex.cn';
+
+        $receivedHost = null;
+        $hostCb = static function (string $host) use (&$receivedHost): string {
+            $receivedHost = $host;
+
+            return 'www.beamex.cn';
+        };
+        add_filter('gds/monitoring/redirect_host', $hostCb, 10);
+        $this->filters[] = ['gds/monitoring/redirect_host', $hostCb, 10];
 
         // Cross-host canonical redirect from aliased host to rewritten HTTP_HOST is not a self-redirect.
         apply_filters(
@@ -150,9 +158,10 @@ class RedirectLoopsTest extends TestCase
             'https://www.beamex.com/fi/tuotteet/?utm_source=monitoring'
         );
 
+        $this->assertSame('www.beamex.com', $receivedHost);
         $this->assertSame([], $this->redirectLines());
 
-        // Redirect back to the client's original host is still a real self-redirect.
+        // Redirect back to the filtered original host is still a real self-redirect.
         apply_filters(
             'x_redirect_by',
             'Polylang Domains Canonical',
