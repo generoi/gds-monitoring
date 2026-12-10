@@ -25,6 +25,10 @@ final class FormSilence implements Scheduled
 
     public const MIN_ENTRIES = 10;
 
+    public const MIN_SPAN = 30 * DAY_IN_SECONDS;
+
+    public const VIEW_WINDOW = 3 * DAY_IN_SECONDS;
+
     public const FACTOR = 1.5;
 
     /** The transient holding the placed forms. */
@@ -98,6 +102,9 @@ final class FormSilence implements Scheduled
         }
 
         $times = array_map(fn ($d) => (int) strtotime($d.' UTC'), $dates);
+        if (end($times) - $times[0] < self::MIN_SPAN) {
+            return null;
+        }
         $longest = 0;
         for ($i = 1; $i < count($times); $i++) {
             $longest = max($longest, $times[$i] - $times[$i - 1]);
@@ -192,7 +199,7 @@ final class FormSilence implements Scheduled
 
         $viewed = $wpdb->get_col($wpdb->prepare(
             'SELECT DISTINCT form_id FROM '.\GFFormsModel::get_form_view_table_name().' WHERE date_created > %s',
-            gmdate('Y-m-d H:i:s', $now - 30 * DAY_IN_SECONDS)
+            gmdate('Y-m-d H:i:s', $now - self::VIEW_WINDOW)
         ));
 
         // Views place only a form in no content: one in content none of which

@@ -157,6 +157,11 @@ final class RedirectLoops implements Check, Scheduled
                 'redirect-http-option',
                 $now
             );
+
+            // Polylang inherits http:// home_url/search_url directly from home=http://.
+            if (str_starts_with($home, 'http://')) {
+                return;
+            }
         }
 
         $languages = get_transient(self::PLL_TRANSIENT);
