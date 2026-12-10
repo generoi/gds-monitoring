@@ -182,6 +182,36 @@ A form needs an email field for this, and the address a real domain:
 Gravity Forms refuses `@example.com` and `@domain.com` (2.9.15 on). What another plugin does on
 `gform_after_submission` itself, outside Gravity Forms' feeds, still runs.
 
+## Transports & PHP errors
+
+Every check emits an `Event` (`src/Event.php`) through `Plugin::emit()`, which
+fans out to the active `Transport` adapters (`src/Transports/`, filterable via
+`gds/monitoring/transports`):
+
+- **`ErrorLogTransport`** (default on): writes `gds-monitoring:` lines to PHP's
+  error log via `Log`, skipping events PHP or Acorn already logged themselves.
+  Set `GDS_MONITORING_WRITE_LOG="false"` once HTTP push replaces log scraping.
+- **`HttpTransport`** (active when `GDS_MONITORING_ENDPOINT` and
+  `GDS_MONITORING_TOKEN` are set via Bedrock `.env`, constants, or filters):
+  appends events to a local NDJSON buffer (works when MySQL/Redis are down,
+  capped at 256 KB so storms never stall workers) and atomically `rename()`s
+  and deduplicates it every 5 minutes via WP-Cron (capped at 100 buckets /
+  24 h), with an APCu-gated rate-limited fast-flush (once per 60 s, 2 s
+  timeout, after `fastcgi_finish_request()`) for brand-new fatals.
+
+```env
+GDS_MONITORING_ENDPOINT="https://tools.example/api/monitoring/ingest"
+GDS_MONITORING_TOKEN="per-site-write-only-token"
+# Set to false once push replaces error_log scraping (defaults to true)
+GDS_MONITORING_WRITE_LOG="true"
+```
+
+- **`PhpErrors`** registers at mu-plugin boot with a 32 KB reserved buffer for
+  OOMs and emits only relative `file:line`, masked messages (`Log::clean()`),
+  and up to 8 argument-free trace frames.
+- **`AcornErrors`** hooks `after_setup_theme` (priority 5) on Sage/Acorn sites
+  to forward Laravel `error`+ log events into the same transport pipeline.
+
 ## Development
 
 ```sh
