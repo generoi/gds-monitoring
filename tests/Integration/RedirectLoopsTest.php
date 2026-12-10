@@ -137,6 +137,34 @@ class RedirectLoopsTest extends TestCase
         $this->assertSame([], $this->redirectLines());
     }
 
+    public function test_http_host_original_is_used_when_sunrise_rewrites_http_host(): void
+    {
+        $this->setRequest('GET', 'www.beamex.com', '/fi/tuotteet/?utm_source=monitoring', true);
+        $_SERVER['HTTP_HOST_ORIGINAL'] = 'www.beamex.cn';
+
+        // Cross-host canonical redirect from aliased host to rewritten HTTP_HOST is not a self-redirect.
+        apply_filters(
+            'x_redirect_by',
+            'Polylang Domains Canonical',
+            301,
+            'https://www.beamex.com/fi/tuotteet/?utm_source=monitoring'
+        );
+
+        $this->assertSame([], $this->redirectLines());
+
+        // Redirect back to the client's original host is still a real self-redirect.
+        apply_filters(
+            'x_redirect_by',
+            'Polylang Domains Canonical',
+            301,
+            'https://www.beamex.cn/fi/tuotteet/?utm_source=monitoring'
+        );
+
+        $this->assertSame([
+            'gds-monitoring: report redirect blog 1: 301 self-redirect (Polylang Domains Canonical): /fi/tuotteet/',
+        ], $this->redirectLines());
+    }
+
     public function test_hourly_check_is_silent_on_plain_http_sites(): void
     {
         $this->overrideSiteUrls('http://example.org', 'http://example.org');

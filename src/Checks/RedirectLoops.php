@@ -64,7 +64,12 @@ final class RedirectLoops implements Check, Scheduled
         }
 
         $currentScheme = is_ssl() ? 'https' : 'http';
-        $rawHost = (string) ($_SERVER['HTTP_HOST'] ?? '');
+        // Domain-alias multisite setups (e.g. sunrise.php) rewrite HTTP_HOST to
+        // the primary site domain and stash the client's host in HTTP_HOST_ORIGINAL.
+        $rawHost = trim((string) ($_SERVER['HTTP_HOST_ORIGINAL'] ?? ''));
+        if ($rawHost === '') {
+            $rawHost = trim((string) ($_SERVER['HTTP_HOST'] ?? ''));
+        }
         if ($rawHost === '') {
             $rawHost = (string) wp_parse_url(home_url(), PHP_URL_HOST);
         }
