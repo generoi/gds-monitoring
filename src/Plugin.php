@@ -28,6 +28,11 @@ final class Plugin
     /** @var ?list<Transport> */
     private static ?array $transports = null;
 
+    /** @var ?list<Transport> */
+    private static ?array $defaultTransports = null;
+
+    private static bool $emitting = false;
+
     /**
      * @return list<Check|Scheduled>
      */
@@ -55,10 +60,14 @@ final class Plugin
      */
     public static function defaultTransports(): array
     {
-        return [
-            new ErrorLogTransport,
-            new HttpTransport,
-        ];
+        if (self::$defaultTransports === null) {
+            self::$defaultTransports = [
+                new ErrorLogTransport,
+                new HttpTransport,
+            ];
+        }
+
+        return self::$defaultTransports;
     }
 
     public static function boot(): void
@@ -67,7 +76,7 @@ final class Plugin
             return;
         }
 
-        foreach (self::transports() as $transport) {
+        foreach (self::defaultTransports() as $transport) {
             $transport->register();
         }
 
@@ -113,9 +122,13 @@ final class Plugin
             }
         }
 
-        self::$transports = $transports;
+        // Only cache once plugins and themes have had a chance to hook
+        // `gds/monitoring/transports` (mu-plugins load before themes/plugins).
+        if (function_exists('did_action') && did_action('after_setup_theme') > 0) {
+            self::$transports = $transports;
+        }
 
-        return self::$transports;
+        return $transports;
     }
 
     /**
@@ -155,19 +168,33 @@ final class Plugin
     }
 
     /**
-     * Emit an Event to every active transport.
+     * Emit an Event to every active transport. Guarded against re-entrancy and
+     * transport exceptions so monitoring can never break a visitor request.
      */
     public static function emit(Event $event, int $now = 0): void
     {
-        /**
-         * Observe or suppress an Event before it reaches any transport.
-         */
-        if (! apply_filters('gds/monitoring/event', true, $event)) {
+        if (self::$emitting) {
             return;
         }
 
-        foreach (self::transports() as $transport) {
-            $transport->send($event, $now);
+        self::$emitting = true;
+        try {
+            /**
+             * Observe or suppress an Event before it reaches any transport.
+             */
+            if (! apply_filters('gds/monitoring/event', true, $event)) {
+                return;
+            }
+
+            foreach (self::transports() as $transport) {
+                try {
+                    $transport->send($event, $now);
+                } catch (\Throwable) {
+                    // Never allow a failing transport to crash the site or abort other transports.
+                }
+            }
+        } finally {
+            self::$emitting = false;
         }
     }
 

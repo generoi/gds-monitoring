@@ -142,6 +142,53 @@ class TransportTest extends TestCase
         $this->assertSame('SMTP down', $pending[0]->message);
     }
 
+    public function test_permanent_4xx_http_failure_does_not_requeue_forever(): void
+    {
+        add_filter('gds/monitoring/endpoint', fn () => 'https://tools.example.com/api/monitoring/ingest');
+        add_filter('gds/monitoring/token', fn () => 'revoked-token');
+
+        add_filter('pre_http_request', fn () => ['response' => ['code' => 401, 'message' => 'Unauthorized'], 'body' => '']);
+
+        Reports::write('wp_mail', 'Rejected batch', false, 1_700_000_000);
+
+        $this->assertFalse($this->http->flush(now: 1_700_000_010));
+        $this->assertSame([], $this->http->buffer()->peek(1_700_000_010));
+    }
+
+    public function test_emit_isolates_throwing_and_reentrant_transports(): void
+    {
+        $received = [];
+        $broken = new class implements Transport
+        {
+            public function register(): void {}
+
+            public function send(Event $event, int $now = 0): void
+            {
+                throw new \RuntimeException('transport boom');
+            }
+        };
+        $reentrant = new class($received) implements Transport
+        {
+            /** @param list<Event> $received */
+            public function __construct(private array &$received) {}
+
+            public function register(): void {}
+
+            public function send(Event $event, int $now = 0): void
+            {
+                $this->received[] = $event;
+                // Re-entrant emit must be ignored, not recurse infinitely.
+                Plugin::emit($event, $now);
+            }
+        };
+
+        Plugin::setTransports([$broken, $reentrant]);
+        Reports::write('plm', 'Still delivered', false, 1_700_000_000);
+
+        $this->assertCount(1, $received);
+        $this->assertSame('Still delivered', $received[0]->message);
+    }
+
     public function test_error_log_transport_skips_already_logged_events_and_respects_toggle(): void
     {
         add_filter('gds/monitoring/endpoint', fn () => 'https://tools.example.com/api/monitoring/ingest');

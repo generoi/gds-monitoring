@@ -82,6 +82,7 @@ class PhpErrorsTest extends TestCase
         $this->assertNotNull($b);
         $this->assertSame('Allowed memory size exhausted', $a->message);
         $this->assertSame($a->signature, $b->signature);
+        $this->assertFalse($a->urgent);
     }
 
     public function test_same_fatal_across_releases_shares_signature(): void

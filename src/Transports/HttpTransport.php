@@ -173,7 +173,11 @@ final class HttpTransport implements Transport
             return true;
         }
 
-        $this->buffer->requeue($events, $now);
+        // Only requeue on transient server/rate-limit errors; permanent 4xx
+        // (malformed batch, revoked token, wrong URL) should not loop forever.
+        if ($code === 0 || $code === 408 || $code === 429 || $code >= 500) {
+            $this->buffer->requeue($events, $now);
+        }
         do_action('gds/monitoring/push_failed', $response, $events);
 
         return false;

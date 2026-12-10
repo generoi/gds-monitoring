@@ -31,12 +31,31 @@ final class PhpErrors implements Check
      */
     private ?string $reserve = null;
 
+    private bool $registered = false;
+
     public function register(): void
     {
-        if (! Plugin::capturesLoggedErrors()) {
+        if (Plugin::capturesLoggedErrors()) {
+            $this->arm();
+
             return;
         }
 
+        // Re-check after plugins/themes load in case endpoint/token or a custom
+        // transport is registered via WordPress filters rather than .env.
+        add_action('after_setup_theme', function (): void {
+            if (Plugin::capturesLoggedErrors()) {
+                $this->arm();
+            }
+        }, 5);
+    }
+
+    private function arm(): void
+    {
+        if ($this->registered) {
+            return;
+        }
+        $this->registered = true;
         $this->reserve = str_repeat('x', self::RESERVE_BYTES);
         register_shutdown_function([$this, 'onShutdown']);
     }
@@ -75,6 +94,9 @@ final class PhpErrors implements Check
         $file = self::relativePath($error['file']);
         $line = $error['line'];
         $cleanMessage = $isOom ? 'Allowed memory size exhausted' : Log::clean($headline, 240);
+        if ($cleanMessage === '') {
+            $cleanMessage = 'PHP fatal error';
+        }
 
         $sigInput = $isOom
             ? 'php:oom'
@@ -90,7 +112,9 @@ final class PhpErrors implements Check
             file: $file,
             line: $line,
             trace: $trace,
-            urgent: true,
+            // Never trigger fastFlush() during an OOM shutdown: only 32 KB was
+            // freed, enough to append to disk, not to run wp_remote_post().
+            urgent: ! $isOom,
             alreadyLogged: true,
         );
     }

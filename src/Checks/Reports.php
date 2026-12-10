@@ -45,6 +45,10 @@ final class Reports implements Check
      */
     public static function write(string $source, string $message, string|false $throttle = '', int $now = 0): void
     {
+        if (trim($message) === '') {
+            return;
+        }
+
         if ($throttle !== false && ! Throttle::allow('report-'.($throttle ?: $source), self::THROTTLE, $now ?: time())) {
             return;
         }
