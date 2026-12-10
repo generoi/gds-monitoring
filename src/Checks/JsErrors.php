@@ -504,6 +504,32 @@ final class JsErrors implements Check, Scheduled
                 var d = document, origin = location.origin, queue = [], seen = {}, jsCount = 0, cspCount = 0;
                 var noise = /Failed to fetch|NetworkError|Load failed|AbortError|ResizeObserver loop/i;
                 var cspNoise = /^https?:\/\/(?:www\.gstatic\.com\/_\/translate_http\/|translate(?:-pa)?\.googleapis\.com(?:\/|$))/i;
+                var cspAllowed = function (policy, dir, uri) {
+                    if (!policy || !dir) return false;
+                    var map = {}, parts = String(policy).split(';'), i, t, name, vals, u;
+                    for (i = 0; i < parts.length; i++) {
+                        t = parts[i].trim().split(/\s+/);
+                        name = (t.shift() || '').toLowerCase();
+                        if (name && !(name in map)) map[name] = t;
+                    }
+                    var chain = [dir.toLowerCase()];
+                    if (chain[0] === 'script-src-elem' || chain[0] === 'script-src-attr') chain.push('script-src');
+                    else if (chain[0] === 'style-src-elem' || chain[0] === 'style-src-attr') chain.push('style-src');
+                    if (chain[0] !== 'frame-ancestors' && chain[0] !== 'form-action' && chain[0] !== 'base-uri') chain.push('default-src');
+                    for (i = 0; i < chain.length; i++) {
+                        if (chain[i] in map) { vals = map[chain[i]]; break; }
+                    }
+                    if (!vals || vals.indexOf("'strict-dynamic'") !== -1) return false;
+                    try { u = new URL(uri); } catch (e) { return false; }
+                    var scheme = u.protocol.toLowerCase(), host = u.hostname.toLowerCase(), port = u.port || (scheme === 'https:' ? '443' : '80');
+                    for (i = 0; i < vals.length; i++) {
+                        var m = /^(?:(https?:)\/\/)?(\*\.)?([a-z0-9.-]+)(?::(\d+|\*))?$/i.exec(vals[i]);
+                        if (!m || (m[1] && m[1].toLowerCase() !== scheme) || (m[4] && m[4] !== '*' && m[4] !== port)) continue;
+                        var h = m[3].toLowerCase();
+                        if (m[2] ? host.endsWith('.' + h) : host === h) return true;
+                    }
+                    return false;
+                };
                 var add = function (message, file, line) {
                     message = String(message || '').replace(/^Uncaught /, '').slice(0, 300);
                     if (!message || noise.test(message) || !file || file.indexOf(origin + '/') !== 0) return;
@@ -531,7 +557,7 @@ final class JsErrors implements Check, Scheduled
                 }, true);
                 d.addEventListener('securitypolicyviolation', function (event) {
                     var uri = event.blockedURI || '', blocked = /^https?:\/\/[^\/?#]+/.exec(uri), reportOnly = event.disposition === 'report', key;
-                    if (!blocked || blocked[0] === origin || cspNoise.test(uri) || !/^(https?:|$)/.test(event.sourceFile || '')) return;
+                    if (!blocked || blocked[0] === origin || cspNoise.test(uri) || cspAllowed(event.originalPolicy, event.effectiveDirective, uri) || !/^(https?:|$)/.test(event.sourceFile || '')) return;
                     key = event.effectiveDirective + '|' + blocked[0] + '|' + reportOnly;
                     if (seen[key] || cspCount >= {$max}) return;
                     seen[key] = true;
