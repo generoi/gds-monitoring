@@ -182,6 +182,32 @@ A form needs an email field for this, and the address a real domain:
 Gravity Forms refuses `@example.com` and `@domain.com` (2.9.15 on). What another plugin does on
 `gform_after_submission` itself, outside Gravity Forms' feeds, still runs.
 
+## Push transport & PHP errors
+
+When `GDS_MONITORING_ENDPOINT` and `GDS_MONITORING_TOKEN` are set (via Bedrock
+`.env`, constants, or the `gds/monitoring/endpoint` and `gds/monitoring/token`
+filters), every report, daily heartbeat, PHP fatal (`PhpErrors`), and Acorn
+`error`+ log (`AcornErrors`) is also buffered on local disk and pushed in
+deduplicated JSON batches:
+
+```env
+GDS_MONITORING_ENDPOINT="https://tools.example/api/monitoring/ingest"
+GDS_MONITORING_TOKEN="per-site-write-only-token"
+# Set to false once push replaces error_log scraping (defaults to true)
+GDS_MONITORING_WRITE_LOG="true"
+```
+
+- **Crash-safe & storm-proof:** events collapse in a `flock`-locked local JSON
+  buffer by normalized `signature` (capped at 100 buckets / 24 h), so error
+  storms increment a counter and fatals still buffer when MySQL or Redis is
+  down.
+- **Non-blocking delivery:** WP-Cron flushes every 5 minutes; a brand-new fatal
+  may fast-flush once per 60 s after `fastcgi_finish_request()` with a 2 s
+  timeout so visitors never wait.
+- **Minimal, masked payloads:** `PhpErrors` registers at mu-plugin boot with a
+  32 KB reserved buffer for OOMs and ships only relative `file:line`, masked
+  messages (`Log::clean()`), and up to 8 argument-free trace frames.
+
 ## Development
 
 ```sh

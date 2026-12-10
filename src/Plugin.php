@@ -2,6 +2,7 @@
 
 namespace GeneroWP\Monitoring;
 
+use GeneroWP\Monitoring\Checks\AcornErrors;
 use GeneroWP\Monitoring\Checks\Check;
 use GeneroWP\Monitoring\Checks\EntryErrorNotes;
 use GeneroWP\Monitoring\Checks\FeedsNotRun;
@@ -11,6 +12,7 @@ use GeneroWP\Monitoring\Checks\Heartbeat;
 use GeneroWP\Monitoring\Checks\Jobs;
 use GeneroWP\Monitoring\Checks\JsErrors;
 use GeneroWP\Monitoring\Checks\MailFailures;
+use GeneroWP\Monitoring\Checks\PhpErrors;
 use GeneroWP\Monitoring\Checks\RedirectLoops;
 use GeneroWP\Monitoring\Checks\Reports;
 use GeneroWP\Monitoring\Checks\Scheduled;
@@ -26,6 +28,8 @@ final class Plugin
     public static function checks(): array
     {
         return [
+            new PhpErrors,
+            new AcornErrors,
             new SpamEntries,
             new EntryErrorNotes,
             new FormRefusals,
@@ -58,6 +62,7 @@ final class Plugin
 
         (new TestSubmissions)->register();
         (new ScriptMarker)->register();
+        (new Push)->register();
 
         self::$schedule = new Schedule($scheduled);
         self::$schedule->register();

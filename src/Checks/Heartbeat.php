@@ -3,6 +3,7 @@
 namespace GeneroWP\Monitoring\Checks;
 
 use GeneroWP\Monitoring\Log;
+use GeneroWP\Monitoring\Push;
 use GeneroWP\Monitoring\Throttle;
 
 /**
@@ -20,6 +21,13 @@ final class Heartbeat implements Scheduled
     {
         if (Throttle::allow('heartbeat', DAY_IN_SECONDS, $now)) {
             Log::write('heartbeat');
+            Push::record(Push::event([
+                'signature' => 'heartbeat',
+                'kind' => 'heartbeat',
+                'source' => 'monitoring',
+                'level' => 'info',
+                'message' => 'heartbeat',
+            ], $now), now: $now);
         }
     }
 }

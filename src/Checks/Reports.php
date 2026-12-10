@@ -3,6 +3,7 @@
 namespace GeneroWP\Monitoring\Checks;
 
 use GeneroWP\Monitoring\Log;
+use GeneroWP\Monitoring\Push;
 use GeneroWP\Monitoring\Throttle;
 
 /**
@@ -47,6 +48,19 @@ final class Reports implements Check
             return;
         }
 
-        Log::write(sprintf('report %s blog %d: %s', $source, get_current_blog_id(), $message));
+        $blogId = get_current_blog_id();
+        Log::write(sprintf('report %s blog %d: %s', $source, $blogId, $message));
+
+        $sigKey = is_string($throttle) && $throttle !== ''
+            ? sprintf('report:%s:%d:%s', $source, $blogId, $throttle)
+            : sprintf('report:%s:%d:%s', $source, $blogId, $message);
+
+        Push::record(Push::event([
+            'signature' => Push::signature($sigKey),
+            'kind' => 'report',
+            'source' => $source,
+            'level' => 'warning',
+            'message' => $message,
+        ], $now), now: $now);
     }
 }

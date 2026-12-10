@@ -1,0 +1,188 @@
+<?php
+
+namespace GeneroWP\Monitoring\Checks;
+
+use GeneroWP\Monitoring\Buffer;
+use GeneroWP\Monitoring\Log;
+use GeneroWP\Monitoring\Push;
+
+/**
+ * Captures PHP fatal errors and uncaught exceptions at shutdown — before
+ * plugins, themes or Acorn load — and pushes compact, masked summaries without
+ * request bodies, locals or stack-frame arguments.
+ *
+ * Uses register_shutdown_function() + error_get_last() rather than replacing
+ * set_exception_handler(), so WordPress recovery mode and Acorn's handler
+ * stay untouched. A small reserved buffer is freed on shutdown so OOM errors
+ * ("Allowed memory size ... exhausted") still have memory to record.
+ *
+ * @phpstan-import-type Event from Buffer
+ */
+final class PhpErrors implements Check
+{
+    public const FATAL_TYPES = E_ERROR | E_PARSE | E_CORE_ERROR | E_COMPILE_ERROR | E_USER_ERROR | E_RECOVERABLE_ERROR;
+
+    public const MAX_TRACE_FRAMES = 8;
+
+    private const RESERVE_BYTES = 32768;
+
+    /**
+     * Reserved memory freed on shutdown so OOMs can be recorded.
+     *
+     * @phpstan-ignore property.onlyWritten
+     */
+    private ?string $reserve = null;
+
+    public function register(): void
+    {
+        $this->reserve = str_repeat('x', self::RESERVE_BYTES);
+        register_shutdown_function([$this, 'onShutdown']);
+    }
+
+    public function onShutdown(): void
+    {
+        $this->reserve = null;
+
+        $error = error_get_last();
+        if (! is_array($error)) {
+            return;
+        }
+
+        $event = $this->buildEvent($error);
+        if ($event !== null) {
+            Push::record($event, urgent: true);
+        }
+    }
+
+    /**
+     * Turn an error_get_last() array into a normalized push event, or null
+     * when the error is non-fatal (warnings, notices, deprecations).
+     *
+     * @param  array{type: int, message: string, file: string, line: int}  $error
+     * @return ?Event
+     */
+    public function buildEvent(array $error, int $now = 0): ?array
+    {
+        if (($error['type'] & self::FATAL_TYPES) === 0) {
+            return null;
+        }
+
+        $rawMessage = $error['message'];
+        [$headline, $trace] = self::splitTrace($rawMessage);
+
+        $isOom = stripos($headline, 'Allowed memory size') !== false;
+        $file = self::relativePath($error['file']);
+        $line = $error['line'];
+        $cleanMessage = $isOom ? 'Allowed memory size exhausted' : Log::clean($headline, 240);
+
+        $sigInput = $isOom
+            ? 'php:oom'
+            : sprintf('php:%s:%s:%d', $cleanMessage, $file, $line);
+
+        return Push::event([
+            'signature' => Push::signature($sigInput),
+            'kind' => 'php_error',
+            'source' => 'php',
+            'level' => 'fatal',
+            'message' => $cleanMessage,
+            'file' => $file,
+            'line' => $line,
+            'trace' => $trace,
+        ], $now);
+    }
+
+    /**
+     * Separate an error's first line from PHP's "Stack trace:" block and return
+     * compact, argument-free frames ("relative/file.php:42 Class->method()").
+     *
+     * @return array{0: string, 1: list<string>}
+     */
+    public static function splitTrace(string $raw): array
+    {
+        $parts = preg_split('/\R+Stack trace:\R+/i', $raw, 2);
+        $headline = trim($parts[0] ?? $raw);
+        $headline = (string) preg_replace('/\s+in\s+\S+\s+on\s+line\s+\d+$/i', '', $headline);
+        $headline = (string) preg_replace('/\R.*/s', '', $headline);
+
+        if (! isset($parts[1])) {
+            return [$headline, []];
+        }
+
+        $frames = [];
+        foreach (preg_split('/\R+/', $parts[1]) ?: [] as $row) {
+            $row = trim($row);
+            if ($row === '' || str_starts_with($row, 'thrown in ')) {
+                continue;
+            }
+            // Strip leading "#0 " and function arguments inside "(...)" so
+            // visitor data / secrets passed to functions never leave the site.
+            $row = (string) preg_replace('/^#\d+\s+/', '', $row);
+            $row = (string) preg_replace_callback(
+                '/^([^\s(]+)\((\d+)\):\s*(.*)$/',
+                static fn (array $m): string => self::relativePath($m[1]).':'.$m[2].' '.self::stripArgs($m[3]),
+                $row
+            );
+            $frames[] = Log::clean($row, 160);
+            if (count($frames) >= self::MAX_TRACE_FRAMES) {
+                break;
+            }
+        }
+
+        return [$headline, $frames];
+    }
+
+    /**
+     * Format a Throwable's trace without arguments or absolute host paths.
+     *
+     * @return list<string>
+     */
+    public static function formatThrowableTrace(\Throwable $e): array
+    {
+        $frames = [];
+        foreach ($e->getTrace() as $frame) {
+            $file = isset($frame['file']) ? self::relativePath($frame['file']) : '[internal]';
+            $line = isset($frame['line']) ? ':'.$frame['line'] : '';
+            $call = ($frame['class'] ?? '').($frame['type'] ?? '').$frame['function'];
+            $entry = trim($file.$line.($call !== '' ? ' '.$call.'()' : ''));
+            if ($entry !== '') {
+                $frames[] = Log::clean($entry, 160);
+            }
+            if (count($frames) >= self::MAX_TRACE_FRAMES) {
+                break;
+            }
+        }
+
+        return $frames;
+    }
+
+    /**
+     * Turn an absolute server path into a release-independent relative path.
+     */
+    public static function relativePath(string $path): string
+    {
+        $path = str_replace('\\', '/', trim($path));
+
+        // Strip Bedrock/Kinsta deployment prefixes first so the same file has
+        // one path across releases and hosts.
+        $path = (string) preg_replace('#^/www/[^/]+/public/(?:releases/[^/]+/)?#', '', $path);
+        $path = (string) preg_replace('#^.*/releases/[^/]+/#', '', $path);
+
+        foreach (['WP_CONTENT_DIR', 'ABSPATH'] as $const) {
+            if (defined($const)) {
+                $prefix = rtrim(str_replace('\\', '/', (string) constant($const)), '/').'/';
+                if ($prefix !== '/' && str_starts_with($path, $prefix)) {
+                    $label = $const === 'WP_CONTENT_DIR' ? 'app/' : '';
+
+                    return $label.substr($path, strlen($prefix));
+                }
+            }
+        }
+
+        return ltrim($path, '/');
+    }
+
+    private static function stripArgs(string $call): string
+    {
+        return (string) preg_replace('/\([^)]*\)/', '()', $call);
+    }
+}
