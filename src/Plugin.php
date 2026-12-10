@@ -13,6 +13,7 @@ use GeneroWP\Monitoring\Checks\Jobs;
 use GeneroWP\Monitoring\Checks\JsErrors;
 use GeneroWP\Monitoring\Checks\MailFailures;
 use GeneroWP\Monitoring\Checks\PhpErrors;
+use GeneroWP\Monitoring\Checks\RateLimiter;
 use GeneroWP\Monitoring\Checks\RedirectLoops;
 use GeneroWP\Monitoring\Checks\Reports;
 use GeneroWP\Monitoring\Checks\Scheduled;
@@ -50,6 +51,7 @@ final class Plugin
             new FormSilence,
             new JsErrors,
             new Reports,
+            new RateLimiter,
             new Jobs,
             new Heartbeat,
         ];
