@@ -2,21 +2,19 @@
 
 namespace GeneroWP\Monitoring\Checks;
 
-use GeneroWP\Monitoring\Buffer;
+use GeneroWP\Monitoring\Event;
 use GeneroWP\Monitoring\Log;
-use GeneroWP\Monitoring\Push;
+use GeneroWP\Monitoring\Plugin;
 
 /**
  * Captures PHP fatal errors and uncaught exceptions at shutdown — before
- * plugins, themes or Acorn load — and pushes compact, masked summaries without
+ * plugins, themes or Acorn load — and emits compact, masked Events without
  * request bodies, locals or stack-frame arguments.
  *
  * Uses register_shutdown_function() + error_get_last() rather than replacing
  * set_exception_handler(), so WordPress recovery mode and Acorn's handler
  * stay untouched. A small reserved buffer is freed on shutdown so OOM errors
  * ("Allowed memory size ... exhausted") still have memory to record.
- *
- * @phpstan-import-type Event from Buffer
  */
 final class PhpErrors implements Check
 {
@@ -50,18 +48,17 @@ final class PhpErrors implements Check
 
         $event = $this->buildEvent($error);
         if ($event !== null) {
-            Push::record($event, urgent: true);
+            Plugin::emit($event);
         }
     }
 
     /**
-     * Turn an error_get_last() array into a normalized push event, or null
-     * when the error is non-fatal (warnings, notices, deprecations).
+     * Turn an error_get_last() array into a normalized Event, or null when the
+     * error is non-fatal (warnings, notices, deprecations).
      *
      * @param  array{type: int, message: string, file: string, line: int}  $error
-     * @return ?Event
      */
-    public function buildEvent(array $error, int $now = 0): ?array
+    public function buildEvent(array $error, int $now = 0): ?Event
     {
         if (($error['type'] & self::FATAL_TYPES) === 0) {
             return null;
@@ -79,16 +76,19 @@ final class PhpErrors implements Check
             ? 'php:oom'
             : sprintf('php:%s:%s:%d', $cleanMessage, $file, $line);
 
-        return Push::event([
-            'signature' => Push::signature($sigInput),
-            'kind' => 'php_error',
-            'source' => 'php',
-            'level' => 'fatal',
-            'message' => $cleanMessage,
-            'file' => $file,
-            'line' => $line,
-            'trace' => $trace,
-        ], $now);
+        return Event::create(
+            signature: Event::signature($sigInput),
+            kind: 'php_error',
+            source: 'php',
+            level: 'fatal',
+            message: $cleanMessage,
+            now: $now,
+            file: $file,
+            line: $line,
+            trace: $trace,
+            urgent: true,
+            alreadyLogged: true,
+        );
     }
 
     /**

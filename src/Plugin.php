@@ -17,10 +17,16 @@ use GeneroWP\Monitoring\Checks\RedirectLoops;
 use GeneroWP\Monitoring\Checks\Reports;
 use GeneroWP\Monitoring\Checks\Scheduled;
 use GeneroWP\Monitoring\Checks\SpamEntries;
+use GeneroWP\Monitoring\Transports\ErrorLogTransport;
+use GeneroWP\Monitoring\Transports\HttpTransport;
+use GeneroWP\Monitoring\Transports\Transport;
 
 final class Plugin
 {
     private static ?Schedule $schedule = null;
+
+    /** @var ?list<Transport> */
+    private static ?array $transports = null;
 
     /**
      * @return list<Check|Scheduled>
@@ -44,10 +50,25 @@ final class Plugin
         ];
     }
 
+    /**
+     * @return list<Transport>
+     */
+    public static function defaultTransports(): array
+    {
+        return [
+            new ErrorLogTransport,
+            new HttpTransport,
+        ];
+    }
+
     public static function boot(): void
     {
         if (self::$schedule) {
             return;
+        }
+
+        foreach (self::transports() as $transport) {
+            $transport->register();
         }
 
         $scheduled = [];
@@ -62,12 +83,66 @@ final class Plugin
 
         (new TestSubmissions)->register();
         (new ScriptMarker)->register();
-        (new Push)->register();
 
         self::$schedule = new Schedule($scheduled);
         self::$schedule->register();
+    }
 
-        add_action('init', [Log::class, 'flush'], 0);
+    /**
+     * Active transports, filterable via `gds/monitoring/transports`.
+     *
+     * @return list<Transport>
+     */
+    public static function transports(): array
+    {
+        if (self::$transports !== null) {
+            return self::$transports;
+        }
+
+        /**
+         * Filter the monitoring transports (ErrorLogTransport, HttpTransport,
+         * or any custom Transport implementation).
+         */
+        $filtered = apply_filters('gds/monitoring/transports', self::defaultTransports());
+        $transports = [];
+        if (is_iterable($filtered)) {
+            foreach ($filtered as $t) {
+                if ($t instanceof Transport) {
+                    $transports[] = $t;
+                }
+            }
+        }
+
+        self::$transports = $transports;
+
+        return self::$transports;
+    }
+
+    /**
+     * Override active transports (primarily for tests).
+     *
+     * @param  ?list<Transport>  $transports
+     */
+    public static function setTransports(?array $transports): void
+    {
+        self::$transports = $transports;
+    }
+
+    /**
+     * Emit an Event to every active transport.
+     */
+    public static function emit(Event $event, int $now = 0): void
+    {
+        /**
+         * Observe or suppress an Event before it reaches any transport.
+         */
+        if (! apply_filters('gds/monitoring/event', true, $event)) {
+            return;
+        }
+
+        foreach (self::transports() as $transport) {
+            $transport->send($event, $now);
+        }
     }
 
     public static function schedule(): Schedule

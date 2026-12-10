@@ -27,10 +27,6 @@ final class Log
             return;
         }
 
-        if (! Config::writeErrorLog()) {
-            return;
-        }
-
         if (self::deferred()) {
             $queue = get_site_option(self::QUEUE, []);
             $queue = is_array($queue) ? $queue : [];

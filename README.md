@@ -182,13 +182,22 @@ A form needs an email field for this, and the address a real domain:
 Gravity Forms refuses `@example.com` and `@domain.com` (2.9.15 on). What another plugin does on
 `gform_after_submission` itself, outside Gravity Forms' feeds, still runs.
 
-## Push transport & PHP errors
+## Transports & PHP errors
 
-When `GDS_MONITORING_ENDPOINT` and `GDS_MONITORING_TOKEN` are set (via Bedrock
-`.env`, constants, or the `gds/monitoring/endpoint` and `gds/monitoring/token`
-filters), every report, daily heartbeat, PHP fatal (`PhpErrors`), and Acorn
-`error`+ log (`AcornErrors`) is also buffered on local disk and pushed in
-deduplicated JSON batches:
+Every check emits an `Event` (`src/Event.php`) through `Plugin::emit()`, which
+fans out to the active `Transport` adapters (`src/Transports/`, filterable via
+`gds/monitoring/transports`):
+
+- **`ErrorLogTransport`** (default on): writes `gds-monitoring:` lines to PHP's
+  error log via `Log`, skipping events PHP or Acorn already logged themselves.
+  Set `GDS_MONITORING_WRITE_LOG="false"` once HTTP push replaces log scraping.
+- **`HttpTransport`** (active when `GDS_MONITORING_ENDPOINT` and
+  `GDS_MONITORING_TOKEN` are set via Bedrock `.env`, constants, or filters):
+  buffers events in a `flock`-locked local JSON ring buffer (works when
+  MySQL/Redis are down, deduplicates by `signature`, capped at 100 buckets /
+  24 h) and pushes JSON batches every 5 minutes via WP-Cron, with a
+  rate-limited fast-flush (once per 60 s, 2 s timeout, after
+  `fastcgi_finish_request()`) for brand-new fatals.
 
 ```env
 GDS_MONITORING_ENDPOINT="https://tools.example/api/monitoring/ingest"
@@ -197,16 +206,11 @@ GDS_MONITORING_TOKEN="per-site-write-only-token"
 GDS_MONITORING_WRITE_LOG="true"
 ```
 
-- **Crash-safe & storm-proof:** events collapse in a `flock`-locked local JSON
-  buffer by normalized `signature` (capped at 100 buckets / 24 h), so error
-  storms increment a counter and fatals still buffer when MySQL or Redis is
-  down.
-- **Non-blocking delivery:** WP-Cron flushes every 5 minutes; a brand-new fatal
-  may fast-flush once per 60 s after `fastcgi_finish_request()` with a 2 s
-  timeout so visitors never wait.
-- **Minimal, masked payloads:** `PhpErrors` registers at mu-plugin boot with a
-  32 KB reserved buffer for OOMs and ships only relative `file:line`, masked
-  messages (`Log::clean()`), and up to 8 argument-free trace frames.
+- **`PhpErrors`** registers at mu-plugin boot with a 32 KB reserved buffer for
+  OOMs and emits only relative `file:line`, masked messages (`Log::clean()`),
+  and up to 8 argument-free trace frames.
+- **`AcornErrors`** hooks `after_setup_theme` (priority 5) on Sage/Acorn sites
+  to forward Laravel `error`+ log events into the same transport pipeline.
 
 ## Development
 

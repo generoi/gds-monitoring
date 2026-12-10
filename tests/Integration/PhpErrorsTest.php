@@ -45,17 +45,19 @@ class PhpErrorsTest extends TestCase
         ], 1_700_000_000);
 
         $this->assertNotNull($event);
-        $this->assertSame('php_error', $event['kind']);
-        $this->assertSame('fatal', $event['level']);
-        $this->assertSame('web/app/themes/gds/app/Sync.php', $event['file']);
-        $this->assertSame(42, $event['line']);
-        $this->assertStringNotContainsString('jane@example.com', $event['message']);
-        $this->assertStringContainsString('"<value>"', $event['message']);
+        $this->assertSame('php_error', $event->kind);
+        $this->assertSame('fatal', $event->level);
+        $this->assertTrue($event->urgent);
+        $this->assertTrue($event->alreadyLogged);
+        $this->assertSame('web/app/themes/gds/app/Sync.php', $event->file);
+        $this->assertSame(42, $event->line);
+        $this->assertStringNotContainsString('jane@example.com', $event->message);
+        $this->assertStringContainsString('"<value>"', $event->message);
         $this->assertSame([
             'web/app/themes/gds/app/Hooks.php:18 App\\Sync->push()',
             'web/wp/wp-includes/class-wp-hook.php:324 App\\Hooks->run()',
             '{main}',
-        ], $event['trace']);
+        ], $event->trace);
     }
 
     public function test_oom_collapses_to_one_signature_regardless_of_file_or_line(): void
@@ -78,8 +80,8 @@ class PhpErrorsTest extends TestCase
 
         $this->assertNotNull($a);
         $this->assertNotNull($b);
-        $this->assertSame('Allowed memory size exhausted', $a['message']);
-        $this->assertSame($a['signature'], $b['signature']);
+        $this->assertSame('Allowed memory size exhausted', $a->message);
+        $this->assertSame($a->signature, $b->signature);
     }
 
     public function test_same_fatal_across_releases_shares_signature(): void
@@ -102,8 +104,8 @@ class PhpErrorsTest extends TestCase
 
         $this->assertNotNull($a);
         $this->assertNotNull($b);
-        $this->assertSame($a['signature'], $b['signature']);
-        $this->assertSame('web/app/themes/gds/app/Blocks.php', $a['file']);
+        $this->assertSame($a->signature, $b->signature);
+        $this->assertSame('web/app/themes/gds/app/Blocks.php', $a->file);
     }
 
     public function test_acorn_errors_captures_error_and_higher_with_exception_context(): void
@@ -124,11 +126,13 @@ class PhpErrorsTest extends TestCase
         ], 1_700_000_000);
 
         $this->assertNotNull($event);
-        $this->assertSame('acorn_error', $event['kind']);
-        $this->assertSame('acorn', $event['source']);
-        $this->assertSame('error', $event['level']);
-        $this->assertSame('Blade render failed for <email>', $event['message']);
-        $this->assertNotEmpty($event['file']);
-        $this->assertNotEmpty($event['trace']);
+        $this->assertSame('acorn_error', $event->kind);
+        $this->assertSame('acorn', $event->source);
+        $this->assertSame('error', $event->level);
+        $this->assertTrue($event->urgent);
+        $this->assertTrue($event->alreadyLogged);
+        $this->assertSame('Blade render failed for <email>', $event->message);
+        $this->assertNotEmpty($event->file);
+        $this->assertNotEmpty($event->trace);
     }
 }

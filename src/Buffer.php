@@ -3,26 +3,10 @@
 namespace GeneroWP\Monitoring;
 
 /**
- * Local, bounded, crash-safe event buffer backed by a single JSON file with
+ * Local, bounded, crash-safe Event buffer backed by a single JSON file with
  * flock(). Deduplicates identical events by signature so an error storm
  * collapses into a counter increment instead of flooding disk or HTTP workers,
  * and still works when MySQL or Redis is unreachable.
- *
- * @phpstan-type Event array{
- *     signature: string,
- *     kind: string,
- *     source: string,
- *     level: string,
- *     blog_id: int,
- *     blog_host: string,
- *     message: string,
- *     file?: string,
- *     line?: int,
- *     trace?: list<string>,
- *     count: int,
- *     first_seen: string,
- *     last_seen: string,
- * }
  */
 final class Buffer
 {
@@ -38,23 +22,20 @@ final class Buffer
     }
 
     /**
-     * Merge an event into the buffer by signature. Returns true when this
-     * signature was not already waiting in the buffer (a brand-new event in
-     * this window).
-     *
-     * @param  Event  $event
+     * Merge an Event into the buffer by signature. Returns true when this
+     * signature was not already waiting in the buffer.
      */
-    public function record(array $event, int $now = 0): bool
+    public function record(Event $event, int $now = 0): bool
     {
         $now = $now ?: time();
         $isNew = false;
 
         $this->withLock(function (array $buckets) use ($event, $now, &$isNew): array {
             $buckets = self::prune($buckets, $now);
-            $sig = $event['signature'];
+            $sig = $event->signature;
 
             if (isset($buckets[$sig])) {
-                $buckets[$sig] = self::merge($buckets[$sig], $event);
+                $buckets[$sig] = $buckets[$sig]->merge($event);
             } else {
                 $isNew = true;
                 $buckets[$sig] = $event;
@@ -86,8 +67,8 @@ final class Buffer
     }
 
     /**
-     * Put events back into the buffer after a failed push, merging with any
-     * new occurrences recorded while the HTTP request was in flight.
+     * Put events back into the buffer after a failed delivery, merging with any
+     * new occurrences recorded while the request was in flight.
      *
      * @param  list<Event>  $events
      */
@@ -103,9 +84,9 @@ final class Buffer
             $buckets = self::prune($buckets, $now);
 
             foreach ($events as $event) {
-                $sig = $event['signature'];
+                $sig = $event->signature;
                 $buckets[$sig] = isset($buckets[$sig])
-                    ? self::merge($event, $buckets[$sig])
+                    ? $event->merge($buckets[$sig])
                     : $event;
             }
 
@@ -172,7 +153,8 @@ final class Buffer
             $next = $fn($buckets);
 
             if ($write) {
-                $encoded = json_encode($next, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+                $serialized = array_map(static fn (Event $e): array => $e->toArray(), $next);
+                $encoded = json_encode($serialized, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
                 if (is_string($encoded)) {
                     rewind($fp);
                     ftruncate($fp, 0);
@@ -202,32 +184,16 @@ final class Buffer
 
         $out = [];
         foreach ($data as $key => $row) {
-            if (is_string($key) && is_array($row) && isset($row['signature'], $row['count'], $row['first_seen'], $row['last_seen'])) {
-                /** @var Event $row */
-                $out[$key] = $row;
+            if (! is_string($key) || ! is_array($row)) {
+                continue;
+            }
+            $event = Event::fromArray($row);
+            if ($event !== null) {
+                $out[$key] = $event;
             }
         }
 
         return $out;
-    }
-
-    /**
-     * @param  Event  $existing
-     * @param  Event  $incoming
-     * @return Event
-     */
-    private static function merge(array $existing, array $incoming): array
-    {
-        $merged = $incoming;
-        $merged['count'] = $existing['count'] + $incoming['count'];
-        $merged['first_seen'] = strcmp($existing['first_seen'], $incoming['first_seen']) <= 0
-            ? $existing['first_seen']
-            : $incoming['first_seen'];
-        $merged['last_seen'] = strcmp($existing['last_seen'], $incoming['last_seen']) >= 0
-            ? $existing['last_seen']
-            : $incoming['last_seen'];
-
-        return $merged;
     }
 
     /**
@@ -240,7 +206,7 @@ final class Buffer
 
         return array_filter(
             $buckets,
-            static fn (array $event): bool => strcmp($event['last_seen'], $cutoff) >= 0
+            static fn (Event $event): bool => strcmp($event->lastSeen, $cutoff) >= 0
         );
     }
 
@@ -254,7 +220,7 @@ final class Buffer
             return $buckets;
         }
 
-        uasort($buckets, static fn (array $a, array $b): int => strcmp($a['last_seen'], $b['last_seen']));
+        uasort($buckets, static fn (Event $a, Event $b): int => strcmp($a->lastSeen, $b->lastSeen));
 
         return array_slice($buckets, -self::MAX_BUCKETS, null, true);
     }

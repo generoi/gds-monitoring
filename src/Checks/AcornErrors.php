@@ -2,9 +2,9 @@
 
 namespace GeneroWP\Monitoring\Checks;
 
-use GeneroWP\Monitoring\Buffer;
+use GeneroWP\Monitoring\Event;
 use GeneroWP\Monitoring\Log;
-use GeneroWP\Monitoring\Push;
+use GeneroWP\Monitoring\Plugin;
 
 /**
  * Optional bridge for Sage/Acorn sites: Acorn catches exceptions inside Blade
@@ -14,8 +14,6 @@ use GeneroWP\Monitoring\Push;
  * Hooks after Acorn boots (after_setup_theme, priority 5) and attaches to
  * Laravel's log listener when present. Sites without Acorn skip it cleanly,
  * and fatal errors during Acorn's own boot are still caught by PhpErrors.
- *
- * @phpstan-import-type Event from Buffer
  */
 final class AcornErrors implements Check
 {
@@ -52,14 +50,11 @@ final class AcornErrors implements Check
     {
         $built = $this->buildEvent($event, $now);
         if ($built !== null) {
-            Push::record($built, urgent: true, now: $now);
+            Plugin::emit($built, $now);
         }
     }
 
-    /**
-     * @return ?Event
-     */
-    public function buildEvent(object $event, int $now = 0): ?array
+    public function buildEvent(object $event, int $now = 0): ?Event
     {
         $level = isset($event->level) && is_string($event->level) ? strtolower($event->level) : '';
         if (! in_array($level, self::LEVELS, true)) {
@@ -90,15 +85,18 @@ final class AcornErrors implements Check
 
         $sigInput = sprintf('acorn:%s:%s:%s:%d', $level, $cleanMessage, $file, $line);
 
-        return Push::event([
-            'signature' => Push::signature($sigInput),
-            'kind' => 'acorn_error',
-            'source' => 'acorn',
-            'level' => $level,
-            'message' => $cleanMessage,
-            'file' => $file,
-            'line' => $line,
-            'trace' => $trace,
-        ], $now);
+        return Event::create(
+            signature: Event::signature($sigInput),
+            kind: 'acorn_error',
+            source: 'acorn',
+            level: $level,
+            message: $cleanMessage,
+            now: $now,
+            file: $file,
+            line: $line,
+            trace: $trace,
+            urgent: true,
+            alreadyLogged: true,
+        );
     }
 }
