@@ -64,7 +64,8 @@ final class Buffer
             return [];
         }
 
-        $draining = $path.'.drain.'.getmypid().'.'.bin2hex(random_bytes(4));
+        // Avoid getmypid(): Kinsta containers include getmypid in disable_functions.
+        $draining = $path.'.drain.'.bin2hex(random_bytes(8));
         if (! @rename($path, $draining)) {
             return [];
         }
