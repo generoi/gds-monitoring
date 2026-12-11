@@ -395,6 +395,57 @@ class JsErrorsTest extends TestCase
         }
     }
 
+    public function test_meta_crawler_ip_beacons_with_spoofed_user_agent_are_ignored(): void
+    {
+        $prevUa = $_SERVER['HTTP_USER_AGENT'] ?? null;
+        $prevIp = $_SERVER['REMOTE_ADDR'] ?? null;
+
+        try {
+            $mobileChrome = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36';
+            $mobileSafari = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1';
+
+            $metaRequests = [
+                ['66.220.149.27', $mobileChrome],
+                ['31.13.115.117', $mobileChrome],
+                ['31.13.115.3', $mobileSafari],
+                ['66.220.149.114', $mobileChrome],
+                ['57.141.0.44', $mobileChrome],
+                ['::ffff:66.220.149.114', $mobileChrome],
+                ['2a03:2880:f11c:8083:face:b00c:0:25de', $mobileChrome],
+            ];
+            foreach ($metaRequests as [$ip, $ua]) {
+                $_SERVER['REMOTE_ADDR'] = $ip;
+                $_SERVER['HTTP_USER_AGENT'] = $ua;
+                for ($i = 0; $i < 5; $i++) {
+                    $this->send();
+                }
+            }
+
+            $this->assertSame([], $this->lines);
+            $this->assertSame([], $this->stored());
+
+            // Non-Meta visitor IPs (including adjacent out-of-range IPs) are still counted.
+            $_SERVER['HTTP_USER_AGENT'] = $mobileChrome;
+            foreach (['81.197.226.129', '66.220.160.1', '31.13.128.1', '57.142.0.1', '2a03:2881::1'] as $ip) {
+                $_SERVER['REMOTE_ADDR'] = $ip;
+                $this->send();
+            }
+
+            $this->assertSame([self::LINE], $this->lines);
+        } finally {
+            if ($prevUa === null) {
+                unset($_SERVER['HTTP_USER_AGENT']);
+            } else {
+                $_SERVER['HTTP_USER_AGENT'] = $prevUa;
+            }
+            if ($prevIp === null) {
+                unset($_SERVER['REMOTE_ADDR']);
+            } else {
+                $_SERVER['REMOTE_ADDR'] = $prevIp;
+            }
+        }
+    }
+
     public function test_plain_http_beacons_on_https_site_are_ignored(): void
     {
         $httpsHome = static fn (): string => 'https://example.org';
