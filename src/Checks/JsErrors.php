@@ -83,6 +83,22 @@ final class JsErrors implements Check, Scheduled
         'prefetch-src',
     ];
 
+    /**
+     * Meta/Facebook (AS32934) datacenter IP ranges used by link-inspection and
+     * ad-verification crawlers that spoof standard mobile browser User-Agents.
+     */
+    private const IGNORED_CIDRS = [
+        '31.13.24.0/21',
+        '31.13.64.0/18',
+        '57.141.0.0/16',
+        '66.220.144.0/20',
+        '69.63.176.0/20',
+        '69.171.224.0/19',
+        '157.240.0.0/16',
+        '173.252.64.0/18',
+        '2a03:2880::/32',
+    ];
+
     public function register(): void
     {
         add_action('wp_head', [$this, 'print'], 1);
@@ -155,14 +171,20 @@ final class JsErrors implements Check, Scheduled
     }
 
     /**
-     * Ignore beacons from search crawlers/spiders and headless scanners
-     * (non-standard renderers), cross-origin requests, and plain-HTTP requests
-     * on an HTTPS site (where an HTTPS CSP is mismatched).
+     * Ignore beacons from search crawlers/spiders, headless scanners, and
+     * known datacenter crawler IP ranges (e.g. Meta link-inspection crawlers
+     * spoofing mobile browser User-Agents), cross-origin requests, and
+     * plain-HTTP requests on an HTTPS site (where an HTTPS CSP is mismatched).
      */
     private static function ignoredRequest(): bool
     {
         $ua = is_string($_SERVER['HTTP_USER_AGENT'] ?? null) ? $_SERVER['HTTP_USER_AGENT'] : '';
         if ($ua !== '' && preg_match('/bot|crawl|spider|slurp|lighthouse|headlesschrome|phantomjs|playwright|puppeteer/i', $ua)) {
+            return true;
+        }
+
+        $ip = is_string($_SERVER['REMOTE_ADDR'] ?? null) ? trim($_SERVER['REMOTE_ADDR']) : '';
+        if ($ip !== '' && self::ignoredIp($ip)) {
             return true;
         }
 
@@ -193,6 +215,59 @@ final class JsErrors implements Check, Scheduled
         }
 
         return false;
+    }
+
+    private static function ignoredIp(string $ip): bool
+    {
+        foreach (self::IGNORED_CIDRS as $cidr) {
+            if (self::ipInCidr($ip, $cidr)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static function ipInCidr(string $ip, string $cidr): bool
+    {
+        $parts = explode('/', $cidr, 2);
+        if (count($parts) !== 2 || ! ctype_digit($parts[1])) {
+            return false;
+        }
+
+        $ipBin = @inet_pton($ip);
+        $subnetBin = @inet_pton($parts[0]);
+        if ($ipBin === false || $subnetBin === false) {
+            return false;
+        }
+
+        if (strlen($ipBin) === 16 && str_starts_with($ipBin, "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff")) {
+            $ipBin = substr($ipBin, 12);
+        }
+
+        $len = strlen($ipBin);
+        if ($len !== strlen($subnetBin)) {
+            return false;
+        }
+
+        $bits = (int) $parts[1];
+        if ($bits < 0 || $bits > $len * 8) {
+            return false;
+        }
+
+        $bytes = intdiv($bits, 8);
+        $rem = $bits % 8;
+        if ($bytes > 0 && substr($ipBin, 0, $bytes) !== substr($subnetBin, 0, $bytes)) {
+            return false;
+        }
+        if ($rem > 0) {
+            $mask = (~(0xFF >> $rem)) & 0xFF;
+            if ((ord($ipBin[$bytes]) & $mask) !== (ord($subnetBin[$bytes]) & $mask)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
