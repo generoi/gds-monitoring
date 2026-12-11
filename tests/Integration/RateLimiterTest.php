@@ -7,7 +7,7 @@ use GeneroWP\Monitoring\Tests\Support\TestCase;
 
 class RateLimiterTest extends TestCase
 {
-    public function test_surge_events_are_forwarded_without_12h_throttling(): void
+    public function test_surge_started_and_routine_surge_ended_are_ignored(): void
     {
         do_action(
             RateLimiter::HOOK,
@@ -18,13 +18,37 @@ class RateLimiterTest extends TestCase
         do_action(
             RateLimiter::HOOK,
             'surge_ended',
-            'Surge ended: peak 650 requests in 60s, refused 42 requests from 8 IPs over 300s',
-            ['peak' => 650, 'refused' => 42, 'ips' => 8],
+            'Surge ended: peak 274 requests in 60s, refused 14 requests from 1 IPs over 300s',
+            ['peak' => 274, 'refused' => 14, 'ips' => 1, 'surge_for' => 300],
+        );
+        do_action(
+            RateLimiter::HOOK,
+            'surge_ended',
+            'Surge ended: peak 519 requests in 60s, refused 0 requests from 0 IPs over 300s',
+            ['peak' => 519, 'refused' => 0, 'ips' => 0, 'surge_for' => 300],
+        );
+
+        $this->assertSame([], $this->lines);
+    }
+
+    public function test_visitor_impacting_or_long_surges_are_forwarded(): void
+    {
+        do_action(
+            RateLimiter::HOOK,
+            'surge_ended',
+            'Surge ended: peak 650 requests in 60s, refused 420 requests from 20 IPs over 300s',
+            ['peak' => 650, 'refused' => 420, 'ips' => 20, 'surge_for' => 300],
+        );
+        do_action(
+            RateLimiter::HOOK,
+            'surge_ended',
+            'Surge ended: peak 310 requests in 60s, refused 50 requests from 3 IPs over 3600s',
+            ['peak' => 310, 'refused' => 50, 'ips' => 3, 'surge_for' => 3600],
         );
 
         $this->assertSame([
-            'gds-monitoring: report ratelimit blog 1: Surge: 600 requests in 60s over the site limit of 500; each IP gets 10 a window for 300s',
-            'gds-monitoring: report ratelimit blog 1: Surge ended: peak 650 requests in 60s, refused 42 requests from 8 IPs over 300s',
+            'gds-monitoring: report ratelimit blog 1: Surge ended: peak 650 requests in 60s, refused 420 requests from 20 IPs over 300s',
+            'gds-monitoring: report ratelimit blog 1: Surge ended: peak 310 requests in 60s, refused 50 requests from 3 IPs over 3600s',
         ], $this->lines);
     }
 
