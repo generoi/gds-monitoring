@@ -132,11 +132,21 @@ class SpamEntriesTest extends TestCase
     public function test_cleantalk_gives_its_verdict_as_the_reason(): void
     {
         $GLOBALS['ct_gform_is_spam'] = true;
+        $GLOBALS['ct_gform_response'] = '*** Forbidden. Please enable JavaScript. <b>Anti-Spam by CleanTalk</b>. ***';
+        $this->submitAsSpam('', '');
+        unset($GLOBALS['ct_gform_is_spam'], $GLOBALS['ct_gform_response']);
+
+        $this->assertStringEndsWith('(CleanTalk): *** Forbidden. Please enable JavaScript. Anti-Spam by CleanTalk. ***', $this->lines[0] ?? '');
+    }
+
+    public function test_cleantalk_sender_blacklisted_is_skipped(): void
+    {
+        $GLOBALS['ct_gform_is_spam'] = true;
         $GLOBALS['ct_gform_response'] = '*** Forbidden. Sender blacklisted. <b>Anti-Spam by CleanTalk</b>. ***';
         $this->submitAsSpam('', '');
         unset($GLOBALS['ct_gform_is_spam'], $GLOBALS['ct_gform_response']);
 
-        $this->assertStringEndsWith('(CleanTalk): *** Forbidden. Sender blacklisted. Anti-Spam by CleanTalk. ***', $this->lines[0] ?? '');
+        $this->assertSame([], $this->lines);
     }
 
     public function test_an_entry_that_is_not_spam_is_not_logged(): void
