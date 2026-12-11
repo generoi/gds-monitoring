@@ -21,6 +21,16 @@ final class RateLimiter implements Check
 
     public const STORE_ERROR_THROTTLE = 12 * HOUR_IN_SECONDS;
 
+    /**
+     * Thresholds matching Foreman's SurgeEnd.Hurt(): a surge only warrants an
+     * incident when it likely refused real visitors (>= 20 distinct IPs) or
+     * lasted at least an hour. Routine low-IP surges are just the rate limiter
+     * blocking a scraper, and surge_started is always redundant with surge_ended.
+     */
+    public const SURGE_HURT_IPS = 20;
+
+    public const SURGE_HURT_SECONDS = HOUR_IN_SECONDS;
+
     public function register(): void
     {
         add_action(self::HOOK, [$this, 'onEvent'], 10, 3);
@@ -37,6 +47,16 @@ final class RateLimiter implements Check
         }
 
         $eventKey = preg_replace('/[^a-z0-9_-]/i', '', $event) ?: 'event';
+        if ($eventKey === 'surge_started') {
+            return;
+        }
+        if ($eventKey === 'surge_ended') {
+            $ips = (int) ($context['ips'] ?? 0);
+            $over = (int) ($context['surge_for'] ?? 0);
+            if ($ips < self::SURGE_HURT_IPS && $over < self::SURGE_HURT_SECONDS) {
+                return;
+            }
+        }
         if ($eventKey === 'store_error' && ! Throttle::allow('ratelimit-store-error', self::STORE_ERROR_THROTTLE, time())) {
             return;
         }
