@@ -342,6 +342,35 @@ class JsErrorsTest extends TestCase
         ], $this->lines);
     }
 
+    public function test_browser_injected_perplexity_blocks_are_ignored(): void
+    {
+        $ignored = [
+            ['directive' => 'font-src', 'blocked' => 'https://frontend-cdn.perplexity.ai'],
+            ['directive' => 'font-src', 'blocked' => 'https://FRONTEND-CDN.PERPLEXITY.AI', 'reportOnly' => true],
+            ['directive' => 'img-src', 'blocked' => 'https://perplexity.ai'],
+            ['directive' => 'style-src', 'blocked' => 'https://a.b.perplexity.ai:443'],
+        ];
+        foreach ($ignored as $entry) {
+            for ($i = 0; $i < 5; $i++) {
+                $this->blockedBeacon($entry);
+            }
+        }
+
+        $this->assertSame([], $this->lines);
+        $this->assertSame([], $this->stored());
+
+        // Lookalike domains are still reported.
+        for ($i = 0; $i < 5; $i++) {
+            $this->blockedBeacon(['directive' => 'font-src', 'blocked' => 'https://notperplexity.ai']);
+            $this->blockedBeacon(['directive' => 'font-src', 'blocked' => 'https://perplexity.ai.example']);
+        }
+
+        $this->assertSame([
+            'gds-monitoring: report csp blog 1: font-src blocked https://notperplexity.ai',
+            'gds-monitoring: report csp blog 1: font-src blocked https://perplexity.ai.example',
+        ], $this->lines);
+    }
+
     public function test_js_ignore_filter_can_opt_out_or_ignore_extra_reports(): void
     {
         $filter = static fn (bool $ignored, string $source, string $text): bool => str_contains($text, 'noise.example');
@@ -451,6 +480,7 @@ class JsErrorsTest extends TestCase
         $this->assertStringContainsString('jsCount', $head);
         $this->assertStringContainsString('cspCount', $head);
         $this->assertStringContainsString('translate_http', $head);
+        $this->assertStringContainsString('perplexity\.ai', $head);
     }
 
     public function test_unknown_csp_directives_are_rejected(): void
