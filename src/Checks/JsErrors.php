@@ -306,7 +306,12 @@ final class JsErrors implements Check, Scheduled
         }
 
         // Browser built-in Google Translate injects translate*.googleapis.com requests.
-        return preg_match('#^https?://translate(?:-pa)?\.googleapis\.com(?::\d{1,5})?$#i', $blocked) === 1;
+        if (preg_match('#^https?://translate(?:-pa)?\.googleapis\.com(?::\d{1,5})?$#i', $blocked) === 1) {
+            return true;
+        }
+
+        // Perplexity browser/extension injects assets (e.g. fonts) from perplexity.ai and its subdomains into visited pages.
+        return preg_match('#^https?://(?:[a-z0-9-]+\.)*perplexity\.ai(?::\d{1,5})?$#i', $blocked) === 1;
     }
 
     /**
@@ -503,7 +508,7 @@ final class JsErrors implements Check, Scheduled
                 window.gdsMonitoringErrors = true;
                 var d = document, origin = location.origin, queue = [], seen = {}, jsCount = 0, cspCount = 0;
                 var noise = /Failed to fetch|NetworkError|Load failed|AbortError|ResizeObserver loop/i;
-                var cspNoise = /^https?:\/\/(?:www\.gstatic\.com\/_\/translate_http\/|translate(?:-pa)?\.googleapis\.com(?:\/|$))/i;
+                var cspNoise = /^https?:\/\/(?:www\.gstatic\.com\/_\/translate_http\/|(?:translate(?:-pa)?\.googleapis\.com|(?:[a-z0-9-]+\.)*perplexity\.ai)(?::\d{1,5})?(?:[\/?#]|$))/i;
                 var cspAllowed = function (policy, dir, uri) {
                     if (!policy || !dir) return false;
                     var map = {}, parts = String(policy).split(';'), i, t, name, vals, u;
