@@ -18,12 +18,35 @@ class JsErrorsTest extends TestCase
 
     private const LINE = "gds-monitoring: report js blog 1: TypeError: Cannot read properties of null (reading 'click') at plugins/gds-monitoring/tests/e2e/throws.js:12";
 
+    private int $ipCounter = 0;
+
+    private mixed $prevRemoteAddr = null;
+
     public function set_up(): void
     {
         parent::set_up();
+        $this->ipCounter = 0;
+        $this->prevRemoteAddr = $_SERVER['REMOTE_ADDR'] ?? null;
         foreach (array_keys($this->stored()) as $name) {
             delete_option($name);
         }
+    }
+
+    public function tear_down(): void
+    {
+        if ($this->prevRemoteAddr === null) {
+            unset($_SERVER['REMOTE_ADDR']);
+        } else {
+            $_SERVER['REMOTE_ADDR'] = $this->prevRemoteAddr;
+        }
+        parent::tear_down();
+    }
+
+    private function nextIp(): string
+    {
+        $n = ++$this->ipCounter;
+
+        return sprintf('198.51.%d.%d', intdiv($n - 1, 250) % 256, (($n - 1) % 250) + 1);
     }
 
     /**
@@ -53,16 +76,17 @@ class JsErrorsTest extends TestCase
      *
      * @param  list<array{0:string,1:string,2:int}>  $errors  message, path, line
      */
-    private function beacon(array $errors): void
+    private function beacon(array $errors, ?string $ip = null): void
     {
+        $_SERVER['REMOTE_ADDR'] = $ip ?? $this->nextIp();
         (new JsErrors)->handle((string) wp_json_encode([
             'errors' => array_map(fn (array $e): array => ['message' => $e[0], 'file' => $e[1], 'line' => $e[2]], $errors),
         ]));
     }
 
-    private function send(string $message = self::MESSAGE, ?string $file = null, int $line = 12): void
+    private function send(string $message = self::MESSAGE, ?string $file = null, int $line = 12, ?string $ip = null): void
     {
-        $this->beacon([[$message, $file ?? self::path(), $line]]);
+        $this->beacon([[$message, $file ?? self::path(), $line]], $ip);
     }
 
     /** Ages every stored count past its window, as if the time had passed. */
@@ -213,8 +237,9 @@ class JsErrorsTest extends TestCase
     }
 
     /** @param  array<string,string|bool>  $entry */
-    private function blockedBeacon(array $entry): void
+    private function blockedBeacon(array $entry, ?string $ip = null): void
     {
+        $_SERVER['REMOTE_ADDR'] = $ip ?? $this->nextIp();
         (new JsErrors)->handle((string) wp_json_encode(['errors' => [$entry]]));
     }
 
@@ -588,6 +613,7 @@ class JsErrorsTest extends TestCase
         $body = (string) wp_json_encode(['errors' => $entries]);
 
         for ($i = 0; $i < 5; $i++) {
+            $_SERVER['REMOTE_ADDR'] = $this->nextIp();
             (new JsErrors)->handle($body);
         }
 
@@ -620,6 +646,68 @@ class JsErrorsTest extends TestCase
             $this->assertTrue(JsErrors::onServer(wp_parse_url(includes_url('js/jquery/jquery.min.js'), PHP_URL_PATH)));
         } finally {
             remove_filter('content_url', $rootContent);
+        }
+    }
+
+    public function test_repeated_beacons_from_one_ip_only_count_once(): void
+    {
+        for ($i = 0; $i < 10; $i++) {
+            $this->send(ip: '146.59.84.224');
+        }
+        $this->assertSame([], $this->lines);
+
+        // 3 more distinct IPs bring total to 4 — still under THRESHOLD.
+        for ($i = 0; $i < 3; $i++) {
+            $this->send();
+        }
+        $this->assertSame([], $this->lines);
+
+        // A 5th distinct IP crosses THRESHOLD and reports once.
+        $this->send();
+        $this->assertSame([self::LINE], $this->lines);
+    }
+
+    public function test_per_ip_dedup_is_scoped_per_error_signature(): void
+    {
+        // Same IP sends two distinct errors; each counts once toward its own threshold.
+        $this->send(self::MESSAGE, null, 12, '146.59.84.224');
+        $this->send('ReferenceError: Cookies is not defined', null, 2, '146.59.84.224');
+
+        for ($i = 0; $i < 4; $i++) {
+            $this->send('ReferenceError: Cookies is not defined', null, 2);
+        }
+
+        $this->assertSame([
+            'gds-monitoring: report js blog 1: ReferenceError: Cookies is not defined at plugins/gds-monitoring/tests/e2e/throws.js:2',
+        ], $this->lines);
+    }
+
+    public function test_missing_remote_addr_falls_back_without_ip_dedup(): void
+    {
+        unset($_SERVER['REMOTE_ADDR']);
+        $body = (string) wp_json_encode([
+            'errors' => [['message' => self::MESSAGE, 'file' => self::path(), 'line' => 12]],
+        ]);
+
+        for ($i = 0; $i < 5; $i++) {
+            (new JsErrors)->handle($body);
+        }
+
+        $this->assertSame([self::LINE], $this->lines);
+    }
+
+    public function test_js_client_ip_filter_can_disable_ip_dedup(): void
+    {
+        add_filter('gds/monitoring/js_client_ip', '__return_null');
+
+        try {
+            for ($i = 0; $i < 5; $i++) {
+                $this->send(ip: '146.59.84.224');
+            }
+
+            $this->assertSame([self::LINE], $this->lines);
+        } finally {
+            remove_filter('gds/monitoring/js_client_ip', '__return_null');
         }
     }
 }

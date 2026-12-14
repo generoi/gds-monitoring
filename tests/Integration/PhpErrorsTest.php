@@ -136,4 +136,47 @@ class PhpErrorsTest extends TestCase
         $this->assertNotEmpty($event->file);
         $this->assertNotEmpty($event->trace);
     }
+
+    public function test_ad_hoc_wp_cli_eval_and_shell_fatals_are_ignored(): void
+    {
+        $check = new PhpErrors;
+
+        // Direct fatal inside wp eval-file eval()'d code (e.g. one-off server script).
+        $this->assertNull($check->buildEvent([
+            'type' => E_ERROR,
+            'message' => 'Uncaught UnexpectedValueException: RecursiveDirectoryIterator::__construct(/home/www/site/uploads/sites/5/redux): Failed to open directory: Permission denied',
+            'file' => "/home/www/site/deploy/releases/284/vendor/wp-cli/eval-command/src/EvalFile_Command.php(99) : eval()'d code",
+            'line' => 23,
+        ], 1_700_000_000));
+
+        // Fatal thrown inside site code when invoked from wp eval-file (appears in trace).
+        $this->assertNull($check->buildEvent([
+            'type' => E_ERROR,
+            'message' => "Uncaught RuntimeException: boom\nStack trace:\n#0 /www/site/vendor/wp-cli/eval-command/src/EvalFile_Command.php(99): eval()\n#1 {main}",
+            'file' => '/www/site/web/app/themes/gds/app/Helper.php',
+            'line' => 10,
+        ], 1_700_000_000));
+
+        // Interactive wp shell REPL fatal.
+        $this->assertNull($check->buildEvent([
+            'type' => E_ERROR,
+            'message' => 'Call to undefined function typo_fn()',
+            'file' => "/www/site/vendor/wp-cli/shell-command/src/WP_CLI/Shell/REPL.php(52) : eval()'d code",
+            'line' => 1,
+        ], 1_700_000_000));
+    }
+
+    public function test_ad_hoc_cli_command_detection_skips_eval_but_keeps_cron(): void
+    {
+        $this->assertTrue(PhpErrors::isAdHocCliCommand(['wp', 'eval', '1/0;'], true));
+        $this->assertTrue(PhpErrors::isAdHocCliCommand(['wp', '--allow-root', '--url=https://example.com', 'eval-file', '/tmp/check.php'], true));
+        $this->assertTrue(PhpErrors::isAdHocCliCommand(['wp', 'shell'], true));
+
+        // Scheduled CLI commands must still report fatals.
+        $this->assertFalse(PhpErrors::isAdHocCliCommand(['wp', 'cron', 'event', 'run', '--due-now'], true));
+        $this->assertFalse(PhpErrors::isAdHocCliCommand(['wp', 'action-scheduler', 'run'], true));
+
+        // Non-WP-CLI processes are never treated as ad-hoc CLI commands.
+        $this->assertFalse(PhpErrors::isAdHocCliCommand(['wp', 'eval-file', '/tmp/check.php'], false));
+    }
 }
