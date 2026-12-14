@@ -24,5 +24,6 @@ class ScriptMarkerTest extends TestCase
 
         $this->assertStringContainsString("addEventListener('keydown'", $html);
         $this->assertStringContainsString("event.key === 'Enter'", $html);
+        $this->assertStringContainsString('navigator.webdriver', $html);
     }
 }

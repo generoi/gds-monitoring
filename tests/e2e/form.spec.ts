@@ -13,7 +13,13 @@ test.beforeEach(() => {
     site = setup();
 });
 
-async function fill(page: Page): Promise<void> {
+async function fill(page: Page, simulateVisitor = true): Promise<void> {
+    if (simulateVisitor) {
+        // Playwright sets navigator.webdriver = true; ScriptMarker ignores automated browsers.
+        await page.addInitScript(() => {
+            Object.defineProperty(navigator, 'webdriver', { get: () => false });
+        });
+    }
     await page.goto(site.page);
     // By id: the honeypot is a hidden field labelled like a real one.
     await page.locator(`#input_${site.form}_1`).fill('Jane');
@@ -67,6 +73,19 @@ test('a submission failing the state check is logged', async ({ page }) => {
 
     await expect(page.locator(`#field_${site.form}_2 .gfield_validation_message`)).toBeVisible();
     expect(lines()).toEqual([`gds-monitoring: report gform blog 1: state invalid form ${site.form} fields 2`]);
+});
+
+test('an automated browser with navigator.webdriver failing the state check is not logged', async ({ page }) => {
+    site = setup('validate-state');
+    await fill(page, false);
+    await page.locator(`#input_${site.form}_2 option[value="large"]`).evaluate((option: HTMLOptionElement) => {
+        option.value = 'medium';
+    });
+    await page.locator(`#input_${site.form}_2`).selectOption('medium');
+    await page.locator('input[type="submit"], button[type="submit"]').first().click();
+
+    await expect(page.locator(`#field_${site.form}_2 .gfield_validation_message`)).toBeVisible();
+    expect(lines()).toEqual([]);
 });
 
 /**
