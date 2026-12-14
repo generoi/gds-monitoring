@@ -77,6 +77,7 @@ test('a submission failing the state check is logged', async ({ page }) => {
 
 test('an automated browser with navigator.webdriver failing the state check is not logged', async ({ page }) => {
     site = setup('validate-state');
+    test.skip(Number.parseInt(site.gf, 10) < 3, 'Gravity Forms 2.x has no state token to record our script in');
     await fill(page, false);
     await page.locator(`#input_${site.form}_2 option[value="large"]`).evaluate((option: HTMLOptionElement) => {
         option.value = 'medium';
