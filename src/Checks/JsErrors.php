@@ -8,8 +8,8 @@ use GeneroWP\Monitoring\Log;
  * Errors thrown in visitors' browsers by the site's own scripts: a deploy that
  * broke the theme's bundle, a plugin update whose script throws. A small
  * inline script sends a page view's errors in one beacon as the page is left;
- * an error sent from THRESHOLD page views within a day is reported, then not
- * again for 12 h.
+ * an error sent from THRESHOLD distinct client IPs within a day is reported,
+ * then not again for 12 h.
  *
  * Only errors in a same-origin .js file that is on the server count. Left
  * out: browsers older than the site's build target (missing Object.groupBy:
@@ -315,8 +315,28 @@ final class JsErrors implements Check, Scheduled
     }
 
     /**
-     * Counts one page view of what $text names; at THRESHOLD in a day it's
-     * reported, then not again for 12 h.
+     * Validated client IP from REMOTE_ADDR (where Kinsta/nginx puts the visitor's
+     * address and headers can't forge it), filterable for custom reverse proxies.
+     * Returns null when unavailable or disabled by filter (no per-IP dedup).
+     */
+    private static function clientIp(): ?string
+    {
+        $raw = is_string($_SERVER['REMOTE_ADDR'] ?? null) ? trim($_SERVER['REMOTE_ADDR']) : '';
+        $ip = $raw !== '' && filter_var($raw, FILTER_VALIDATE_IP) !== false ? $raw : null;
+
+        /**
+         * Filter the client IP used to deduplicate JS/CSP beacons per visitor.
+         * Return null to disable per-IP deduplication.
+         */
+        $filtered = apply_filters('gds/monitoring/js_client_ip', $ip);
+
+        return is_string($filtered) && filter_var($filtered, FILTER_VALIDATE_IP) !== false ? $filtered : null;
+    }
+
+    /**
+     * Counts one page view of what $text names (at most once per client IP per
+     * day, using a one-way hash so no visitor IP is stored); at THRESHOLD in a
+     * day it's reported, then not again for 12 h.
      */
     private function count(string $source, string $text, bool $ignored = false): void
     {
@@ -328,9 +348,19 @@ final class JsErrors implements Check, Scheduled
             return;
         }
 
+        $ip = self::clientIp();
+        $ipKey = $ip !== null ? 'ip:'.substr(hash('sha256', $hash.'|'.$ip), 0, 16) : null;
+        if ($ipKey !== null && self::get($ipKey) !== false) {
+            return;
+        }
+
         $newKey = 'new:'.gmdate('YmdH');
         $isNew = self::get('c:'.$hash) === false;
         if ($isNew && (self::countOf($newKey) >= self::MAX_NEW || self::incr($newKey, HOUR_IN_SECONDS) > self::MAX_NEW)) {
+            return;
+        }
+
+        if ($ipKey !== null && ! self::add($ipKey, DAY_IN_SECONDS)) {
             return;
         }
 
