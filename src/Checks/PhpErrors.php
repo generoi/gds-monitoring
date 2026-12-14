@@ -24,6 +24,9 @@ final class PhpErrors implements Check
 
     private const RESERVE_BYTES = 32768;
 
+    /** Ad-hoc WP-CLI commands whose fatals are developer/ops one-offs, not site bugs. */
+    private const AD_HOC_CLI_COMMANDS = ['eval', 'eval-file', 'shell'];
+
     /**
      * Reserved memory freed on shutdown so OOMs can be recorded.
      *
@@ -35,6 +38,10 @@ final class PhpErrors implements Check
 
     public function register(): void
     {
+        if (self::isAdHocCliCommand()) {
+            return;
+        }
+
         if (Plugin::capturesLoggedErrors()) {
             $this->arm();
 
@@ -84,6 +91,10 @@ final class PhpErrors implements Check
     public function buildEvent(array $error, int $now = 0): ?Event
     {
         if (($error['type'] & self::FATAL_TYPES) === 0) {
+            return null;
+        }
+
+        if (self::isAdHocCliError($error)) {
             return null;
         }
 
@@ -207,6 +218,53 @@ final class PhpErrors implements Check
         }
 
         return ltrim($path, '/');
+    }
+
+    /**
+     * Whether the current process is an interactive/ad-hoc WP-CLI eval or shell
+     * invocation (wp eval, wp eval-file, wp shell). Scheduled CLI commands such
+     * as `wp cron` and `wp action-scheduler` still report fatals.
+     *
+     * @param  ?list<mixed>  $argv
+     */
+    public static function isAdHocCliCommand(?array $argv = null, ?bool $isWpCli = null): bool
+    {
+        $cli = $isWpCli ?? (defined('WP_CLI') && WP_CLI);
+        if (! $cli) {
+            return false;
+        }
+
+        $args = $argv ?? (is_array($_SERVER['argv'] ?? null) ? array_values($_SERVER['argv']) : []);
+        foreach (array_slice($args, 1) as $arg) {
+            if (! is_string($arg) || $arg === '' || str_starts_with($arg, '-')) {
+                continue;
+            }
+
+            return in_array(strtolower($arg), self::AD_HOC_CLI_COMMANDS, true);
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether a PHP fatal originated in an ad-hoc WP-CLI eval/eval-file/shell
+     * invocation rather than production site traffic or scheduled jobs.
+     *
+     * @param  array{type: int, message: string, file: string, line: int}  $error
+     * @param  ?list<mixed>  $argv
+     */
+    public static function isAdHocCliError(array $error, ?array $argv = null, ?bool $isWpCli = null): bool
+    {
+        if (self::isAdHocCliCommand($argv, $isWpCli)) {
+            return true;
+        }
+
+        $file = str_replace('\\', '/', $error['file']);
+        if (preg_match("#wp-cli/(?:eval|shell)-command/.*eval\(\)'d code#i", $file) === 1) {
+            return true;
+        }
+
+        return preg_match('#wp-cli/(?:eval|shell)-command/#i', str_replace('\\', '/', $error['message'])) === 1;
     }
 
     private static function stripArgs(string $call): string
