@@ -92,7 +92,7 @@ final class ScriptMarker
                 if (window.gdsMonitoringJs) return;
                 window.gdsMonitoringJs = true;
                 var d = window.document, e = d.documentElement;
-                var automated = window._phantom || window.callPhantom || window.__phantomas || window.Buffer || window.emit || window.spawn
+                var automated = navigator.webdriver || window._phantom || window.callPhantom || window.__phantomas || window.Buffer || window.emit || window.spawn
                     || window.webdriver || window._selenium || window._Selenium_IDE_Recorder || window.callSelenium || window.__nightmare
                     || window.domAutomation || window.domAutomationController || d.__webdriver_evaluate || d.__selenium_evaluate
                     || d.__webdriver_script_function || d.__webdriver_script_func || d.__webdriver_script_fn || d.__fxdriver_evaluate
