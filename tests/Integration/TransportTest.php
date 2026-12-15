@@ -240,4 +240,118 @@ class TransportTest extends TestCase
         $this->assertSame('plm', $received[0]->source);
         $this->assertSame('Delivered to spy', $received[0]->message);
     }
+
+    public function test_is_path_allowed_respects_open_basedir(): void
+    {
+        $this->assertTrue(Config::isPathAllowed('/tmp/gds-monitoring.ndjson', ''));
+
+        $restriction = implode(PATH_SEPARATOR, [
+            '/home/www/ekorosk/deploy',
+            '/var/tmp',
+        ]);
+
+        $this->assertFalse(Config::isPathAllowed('', $restriction));
+        $this->assertFalse(Config::isPathAllowed('/tmp', $restriction));
+        $this->assertFalse(Config::isPathAllowed('/tmp/gds-monitoring-abc.ndjson', $restriction));
+        $this->assertFalse(Config::isPathAllowed('/var/tmp2/gds-monitoring-abc.ndjson', $restriction));
+        $this->assertFalse(Config::isPathAllowed('/var/tmp/../../tmp/gds-monitoring-abc.ndjson', $restriction));
+
+        $this->assertTrue(Config::isPathAllowed('/var/tmp', $restriction));
+        $this->assertTrue(Config::isPathAllowed('/var/tmp/', $restriction));
+        $this->assertTrue(Config::isPathAllowed('/var/tmp/gds-monitoring-abc.ndjson', $restriction));
+        $this->assertTrue(Config::isPathAllowed('/home/www/ekorosk/deploy/web/app/cache', $restriction));
+    }
+
+    public function test_buffer_dir_falls_back_to_allowed_writable_candidate(): void
+    {
+        $allowedDir = rtrim(sys_get_temp_dir(), '/\\').'/gds-mon-allowed-'.bin2hex(random_bytes(4));
+        mkdir($allowedDir, 0750, true);
+
+        try {
+            $resolved = Config::bufferDir(
+                ['/tmp', sys_get_temp_dir(), $allowedDir],
+                $allowedDir
+            );
+
+            $this->assertSame($allowedDir, $resolved);
+        } finally {
+            @rmdir($allowedDir);
+        }
+    }
+
+    public function test_buffer_works_under_real_open_basedir_without_warnings(): void
+    {
+        if (! is_dir('/var/tmp') || ! is_writable('/var/tmp') || ! function_exists('proc_open')) {
+            $this->markTestSkipped('/var/tmp or proc_open is unavailable in this environment.');
+        }
+
+        $repoRoot = dirname(__DIR__, 2);
+        $openBasedir = implode(PATH_SEPARATOR, [$repoRoot, '/var/tmp']);
+        $script = <<<'PHP'
+require $argv[1] . '/vendor/autoload.php';
+function apply_filters($tag, $value) { return $value; }
+$warnings = [];
+set_error_handler(static function (int $errno, string $errstr) use (&$warnings): bool {
+    $warnings[] = $errstr;
+    return false;
+});
+$dir = GeneroWP\Monitoring\Config::bufferDir();
+$file = $dir . '/gds-mon-openbasedir-' . bin2hex(random_bytes(4)) . '.ndjson';
+$event = GeneroWP\Monitoring\Event::create('sig-ob', 'php_error', 'php', 'fatal', 'Boom', 1700000000);
+$buf = new GeneroWP\Monitoring\Buffer($file);
+$recorded = $buf->record($event, 1700000000);
+$drained = $buf->drain(1700000000);
+$blocked = new GeneroWP\Monitoring\Buffer('/tmp/gds-mon-blocked-' . bin2hex(random_bytes(4)) . '.ndjson');
+$blockedRecord = $blocked->record($event, 1700000000);
+$blockedPeek = $blocked->peek(1700000000);
+$blockedDrain = $blocked->drain(1700000000);
+$blocked->clear();
+echo json_encode([
+    'dir' => $dir,
+    'recorded' => $recorded,
+    'drained' => count($drained),
+    'blockedRecord' => $blockedRecord,
+    'blockedPeek' => count($blockedPeek),
+    'blockedDrain' => count($blockedDrain),
+    'warnings' => $warnings,
+]);
+PHP;
+
+        $cmd = [
+            PHP_BINARY,
+            '-d', 'error_reporting='.E_ALL,
+            '-d', 'display_errors=1',
+            '-d', 'open_basedir='.$openBasedir,
+            '-r', $script,
+            '--',
+            $repoRoot,
+        ];
+
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+        $proc = proc_open($cmd, $descriptors, $pipes);
+        $this->assertIsResource($proc);
+        fclose($pipes[0]);
+        $stdout = (string) stream_get_contents($pipes[1]);
+        $stderr = (string) stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $exitCode = proc_close($proc);
+
+        $this->assertSame(0, $exitCode, "Subprocess failed: {$stderr}\n{$stdout}");
+        $this->assertSame('', trim($stderr));
+
+        $result = json_decode($stdout, true);
+        $this->assertIsArray($result, "Unexpected stdout: {$stdout}");
+        $this->assertSame('/var/tmp', $result['dir']);
+        $this->assertTrue($result['recorded']);
+        $this->assertSame(1, $result['drained']);
+        $this->assertFalse($result['blockedRecord']);
+        $this->assertSame(0, $result['blockedPeek']);
+        $this->assertSame(0, $result['blockedDrain']);
+        $this->assertSame([], $result['warnings']);
+    }
 }

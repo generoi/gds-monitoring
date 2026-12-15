@@ -70,12 +70,92 @@ final class Config
         $raw = self::setting('GDS_MONITORING_BUFFER_FILE');
         if ($raw === '') {
             $hash = substr(sha1(defined('ABSPATH') ? ABSPATH : __DIR__), 0, 12);
-            $raw = rtrim(sys_get_temp_dir(), '/')."/gds-monitoring-{$hash}.ndjson";
+            $raw = self::bufferDir()."/gds-monitoring-{$hash}.ndjson";
         }
 
         $path = apply_filters('gds/monitoring/buffer_file', $raw);
 
         return is_string($path) && trim($path) !== '' ? trim($path) : $raw;
+    }
+
+    /**
+     * Resolve a writable directory for the local event buffer that is permitted
+     * by open_basedir, without emitting PHP warnings on restricted hosts where
+     * sys_get_temp_dir() (e.g. /tmp) lies outside open_basedir.
+     *
+     * @param  list<string>|null  $candidates  Override candidate directories (for tests).
+     * @param  string|null  $openBasedir  Override ini_get('open_basedir') (for tests).
+     */
+    public static function bufferDir(?array $candidates = null, ?string $openBasedir = null): string
+    {
+        if ($candidates === null) {
+            $candidates = [sys_get_temp_dir()];
+            if (defined('WP_TEMP_DIR') && is_string(WP_TEMP_DIR) && trim(WP_TEMP_DIR) !== '') {
+                $candidates[] = WP_TEMP_DIR;
+            }
+            $uploadTmpDir = ini_get('upload_tmp_dir');
+            if (is_string($uploadTmpDir) && trim($uploadTmpDir) !== '') {
+                $candidates[] = $uploadTmpDir;
+            }
+            $candidates[] = '/var/tmp';
+            if (defined('WP_CONTENT_DIR') && trim(WP_CONTENT_DIR) !== '') {
+                $candidates[] = rtrim(WP_CONTENT_DIR, '/\\').'/cache';
+            }
+        }
+
+        $seen = [];
+        foreach ($candidates as $dir) {
+            $dir = rtrim(trim($dir), '/\\');
+            if ($dir === '' || isset($seen[$dir])) {
+                continue;
+            }
+            $seen[$dir] = true;
+
+            if (! self::isPathAllowed($dir, $openBasedir)) {
+                continue;
+            }
+            if (is_dir($dir) && is_writable($dir)) {
+                return $dir;
+            }
+        }
+
+        return rtrim(sys_get_temp_dir(), '/\\');
+    }
+
+    /**
+     * Check whether a filesystem path is within PHP's open_basedir restriction
+     * without invoking any filesystem functions that would emit a PHP warning.
+     */
+    public static function isPathAllowed(string $path, ?string $openBasedir = null): bool
+    {
+        $restriction = $openBasedir ?? (string) ini_get('open_basedir');
+        if ($restriction === '') {
+            return true;
+        }
+
+        if ($path === '') {
+            return false;
+        }
+
+        $normalizedPath = self::normalizePath($path);
+
+        foreach (explode(PATH_SEPARATOR, $restriction) as $base) {
+            $base = trim($base);
+            if ($base === '') {
+                continue;
+            }
+
+            $normalizedBase = self::normalizePath($base);
+            if ($normalizedBase === '/') {
+                return true;
+            }
+
+            if ($normalizedPath === $normalizedBase || str_starts_with($normalizedPath, $normalizedBase.'/')) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public static function environment(): string
@@ -117,5 +197,44 @@ final class Config
         }
 
         return '';
+    }
+
+    private static function normalizePath(string $path): string
+    {
+        $path = str_replace('\\', '/', $path);
+        if (! str_starts_with($path, '/') && preg_match('/^[A-Za-z]:\//', $path) !== 1) {
+            $cwd = getcwd();
+            if (is_string($cwd)) {
+                $path = str_replace('\\', '/', $cwd).'/'.$path;
+            }
+        }
+
+        $prefix = '';
+        if (preg_match('/^([A-Za-z]:)\//', $path, $matches) === 1) {
+            $prefix = $matches[1].'/';
+            $path = substr($path, 3);
+        } elseif (str_starts_with($path, '/')) {
+            $prefix = '/';
+            $path = substr($path, 1);
+        }
+
+        $parts = [];
+        foreach (explode('/', $path) as $segment) {
+            if ($segment === '' || $segment === '.') {
+                continue;
+            }
+            if ($segment === '..') {
+                if ($parts !== [] && end($parts) !== '..') {
+                    array_pop($parts);
+                } elseif ($prefix === '') {
+                    $parts[] = '..';
+                }
+
+                continue;
+            }
+            $parts[] = $segment;
+        }
+
+        return $prefix.implode('/', $parts);
     }
 }

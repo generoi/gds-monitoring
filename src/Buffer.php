@@ -59,6 +59,9 @@ final class Buffer
     public function drain(int $now = 0): array
     {
         $path = $this->file();
+        if (! Config::isPathAllowed($path)) {
+            return [];
+        }
         clearstatcache(true, $path);
         if (! is_file($path)) {
             return [];
@@ -134,6 +137,9 @@ final class Buffer
     public function peek(int $now = 0): array
     {
         $path = $this->file();
+        if (! Config::isPathAllowed($path)) {
+            return [];
+        }
         clearstatcache(true, $path);
         if (! is_file($path)) {
             return [];
@@ -145,6 +151,9 @@ final class Buffer
     public function clear(): void
     {
         $path = $this->file();
+        if (! Config::isPathAllowed($path)) {
+            return;
+        }
         if (is_file($path)) {
             @unlink($path);
         }
@@ -194,6 +203,9 @@ final class Buffer
     private static function ensureDir(string $path): bool
     {
         $dir = dirname($path);
+        if (! Config::isPathAllowed($path) || ! Config::isPathAllowed($dir)) {
+            return false;
+        }
 
         return is_dir($dir) || @mkdir($dir, 0750, true) || is_dir($dir);
     }
