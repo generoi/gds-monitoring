@@ -38,6 +38,11 @@ final class TestSubmissions
      * The test address the entry was submitted with (as typed, +tag
      * included), or null for any other entry.
      *
+     * Supports concrete addresses (e.g. `dev+formtest@example.org`, which also
+     * matches `dev+formtest+tag@example.org`) and wildcard local-prefix
+     * patterns (e.g. `*+foreman@example.org`, which matches any
+     * `<local>+foreman@example.org` or `<local>+foreman+<tag>@example.org`).
+     *
      * @param  array<string,mixed>  $entry
      * @param  array<string,mixed>  $form
      */
@@ -47,7 +52,6 @@ final class TestSubmissions
         if (! str_contains($address, '@')) {
             return null;
         }
-        [$local, $domain] = explode('@', $address, 2);
         foreach ($form['fields'] ?? [] as $field) {
             $type = is_object($field) ? $field->type : ($field['type'] ?? '');
             $id = is_object($field) ? $field->id : ($field['id'] ?? '');
@@ -55,12 +59,43 @@ final class TestSubmissions
                 continue;
             }
             $value = strtolower(trim((string) ($entry[(string) $id] ?? '')));
-            if ($value === $address || str_starts_with($value, $local.'+') && str_ends_with($value, '@'.$domain)) {
+            if (self::matches($value, $address)) {
                 return $value;
             }
         }
 
         return null;
+    }
+
+    /**
+     * Whether a lowercased email value matches the configured test address or
+     * `*+<tag>@<domain>` wildcard pattern.
+     */
+    public static function matches(string $value, string $pattern): bool
+    {
+        if (! str_contains($value, '@') || ! str_contains($pattern, '@')) {
+            return false;
+        }
+        [$pLocal, $pDomain] = explode('@', $pattern, 2);
+        [$vLocal, $vDomain] = explode('@', $value, 2);
+        if ($vDomain !== $pDomain || $vLocal === '' || $pLocal === '') {
+            return false;
+        }
+        if (str_starts_with($pLocal, '*+')) {
+            $tag = substr($pLocal, 1); // e.g. '+foreman'
+            if (strlen($tag) < 2) {
+                return false;
+            }
+            $pos = strpos($vLocal, $tag);
+            if ($pos === false || $pos === 0) {
+                return false;
+            }
+            $after = substr($vLocal, $pos + strlen($tag));
+
+            return $after === '' || str_starts_with($after, '+');
+        }
+
+        return $vLocal === $pLocal || str_starts_with($vLocal, $pLocal.'+');
     }
 
     /**

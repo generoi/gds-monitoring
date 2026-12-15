@@ -109,4 +109,31 @@ class TestSubmissionsTest extends TestCase
         $this->assertSame('sales@client.example', $this->sent()[0]['to']);
         $this->assertSame('active', \GFAPI::get_entry($entry['id'])['status']);
     }
+
+    public function test_wildcard_local_prefix_matches_any_sender_with_the_tag(): void
+    {
+        remove_all_filters('gds/monitoring/test_email');
+        add_filter('gds/monitoring/test_email', fn () => '*+foreman@example.org');
+        $formId = $this->form_with_notifications();
+
+        $entry = $this->submit($formId, 'Alice+Foreman@example.org');
+
+        $this->assertSame([
+            ['to' => 'alice+foreman@example.org', 'subject' => '[test] New lead', 'bcc' => []],
+            ['to' => 'alice+foreman@example.org', 'subject' => '[test] Thanks', 'bcc' => []],
+        ], $this->sent());
+        $this->assertEmpty(gform_get_meta($entry['id'], 'processed_feeds'));
+        $this->assertSame('trash', \GFAPI::get_entry($entry['id'])['status']);
+    }
+
+    public function test_wildcard_local_prefix_matches_extra_subtag_and_rejects_non_matches(): void
+    {
+        $this->assertTrue(TestSubmissions::matches('alice+foreman@example.org', '*+foreman@example.org'));
+        $this->assertTrue(TestSubmissions::matches('alice.smith+foreman+site@example.org', '*+foreman@example.org'));
+        $this->assertFalse(TestSubmissions::matches('+foreman@example.org', '*+foreman@example.org'));
+        $this->assertFalse(TestSubmissions::matches('alice+foreman2@example.org', '*+foreman@example.org'));
+        $this->assertFalse(TestSubmissions::matches('alice@example.org', '*+foreman@example.org'));
+        $this->assertFalse(TestSubmissions::matches('alice+foreman@example.net', '*+foreman@example.org'));
+        $this->assertFalse(TestSubmissions::matches('alice+anything@example.org', '*+@example.org'));
+    }
 }
