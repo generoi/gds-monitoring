@@ -209,6 +209,9 @@ final class HttpTransport implements Transport
         }
 
         $stamp = $this->buffer->file().'.flush';
+        if (! Config::isPathAllowed($stamp)) {
+            return true;
+        }
         $mtime = is_file($stamp) ? (int) @filemtime($stamp) : 0;
         if ($mtime > 0 && ($now - $mtime) < self::FAST_FLUSH_COOLDOWN) {
             return false;
