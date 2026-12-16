@@ -6,6 +6,7 @@ use GeneroWP\Monitoring\Checks\AcornErrors;
 use GeneroWP\Monitoring\Checks\Check;
 use GeneroWP\Monitoring\Checks\EntryErrorNotes;
 use GeneroWP\Monitoring\Checks\FeedsNotRun;
+use GeneroWP\Monitoring\Checks\FormHttpFailures;
 use GeneroWP\Monitoring\Checks\FormRefusals;
 use GeneroWP\Monitoring\Checks\FormSilence;
 use GeneroWP\Monitoring\Checks\Heartbeat;
@@ -44,6 +45,7 @@ final class Plugin
             new AcornErrors,
             new SpamEntries,
             new EntryErrorNotes,
+            new FormHttpFailures,
             new FormRefusals,
             new MailFailures,
             new RedirectLoops,
