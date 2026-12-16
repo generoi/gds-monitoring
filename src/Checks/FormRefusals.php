@@ -17,7 +17,10 @@ use GeneroWP\Monitoring\ScriptMarker;
  *   temp folder, a file that couldn't be written);
  * - a form rendered or validated with an unregistered field type (the plugin
  *   owning that field is deactivated or unhooked itself, falling back to bare
- *   GF_Field).
+ *   GF_Field);
+ * - a burst of captcha/anti-spam field validation failures (altcha, captcha,
+ *   turnstile, hcaptcha) from distinct real-browser visitors within an hour
+ *   (e.g. a cached challenge endpoint or broken key).
  */
 final class FormRefusals implements Check
 {
@@ -26,6 +29,14 @@ final class FormRefusals implements Check
      * the field refuses, a malformed request, a form that needs a login.
      */
     private const NOT_LOGGED = [104, 400, 401];
+
+    /** Gravity Forms field types used by captcha / anti-spam plugins. */
+    private const CAPTCHA_TYPES = ['altcha', 'captcha', 'turnstile', 'hcaptcha'];
+
+    /** Distinct client IPs failing a form's captcha within CAPTCHA_WINDOW before reporting. */
+    public const CAPTCHA_THRESHOLD = 3;
+
+    public const CAPTCHA_WINDOW = HOUR_IN_SECONDS;
 
     private string $reply = '';
 
@@ -60,19 +71,34 @@ final class FormRefusals implements Check
         $this->reportUnregisteredFields($form);
 
         $failed = [];
+        $captchaTypes = [];
         foreach ($form['fields'] ?? [] as $field) {
-            if (is_object($field) && $this->failedState($field)) {
+            if (! is_object($field) || empty($field->failed_validation)) {
+                continue;
+            }
+            if ($this->failedState($field)) {
                 $failed[] = (int) $field->id;
+            }
+            $type = is_string($field->type ?? null) ? strtolower($field->type) : '';
+            if (in_array($type, self::CAPTCHA_TYPES, true)) {
+                $captchaTypes[$type] = true;
             }
         }
 
         $formId = (int) ($form['id'] ?? 0);
-        if ($failed && $this->scriptRan($formId)) {
-            Reports::write('gform', sprintf(
-                'state invalid form %d fields %s',
-                $formId,
-                implode(',', $failed)
-            ), false);
+        if (($failed || $captchaTypes) && $this->scriptRan($formId)) {
+            if ($failed) {
+                Reports::write('gform', sprintf(
+                    'state invalid form %d fields %s',
+                    $formId,
+                    implode(',', $failed)
+                ), false);
+            }
+            if ($formId > 0) {
+                foreach (array_keys($captchaTypes) as $type) {
+                    $this->recordCaptchaRefusal($formId, $type);
+                }
+            }
         }
 
         return $result;
@@ -121,6 +147,68 @@ final class FormRefusals implements Check
             $formId,
             Log::clean(implode(',', $types))
         ), 'unregistered-field-'.$formId);
+    }
+
+    /**
+     * Records one real-browser captcha failure for (form, type), deduplicated
+     * per client IP hash over CAPTCHA_WINDOW. Reports once CAPTCHA_THRESHOLD
+     * distinct visitors fail within the window, then throttles for 12 h.
+     */
+    public function recordCaptchaRefusal(int $formId, string $type, ?int $now = null): void
+    {
+        $now ??= time();
+        $cutoff = $now - self::CAPTCHA_WINDOW;
+        $transient = self::captchaTransient($formId, $type);
+
+        $raw = get_transient($transient);
+        $seen = [];
+        if (is_array($raw)) {
+            foreach ($raw as $k => $ts) {
+                if (is_string($k) && is_int($ts) && $ts >= $cutoff) {
+                    $seen[$k] = $ts;
+                }
+            }
+        }
+
+        $ip = self::clientIp();
+        $visitor = $ip !== null
+            ? substr(hash('sha256', $formId.'|'.$type.'|'.$ip), 0, 16)
+            : 'anon-'.wp_generate_password(12, false);
+        $seen[$visitor] = $now;
+
+        if (count($seen) >= self::CAPTCHA_THRESHOLD) {
+            delete_transient($transient);
+            Reports::write('gform', sprintf(
+                'captcha refused form %d (%s): %d visitors in %d min',
+                $formId,
+                $type,
+                count($seen),
+                intdiv(self::CAPTCHA_WINDOW, MINUTE_IN_SECONDS)
+            ), 'captcha-'.$formId.'-'.$type, $now);
+
+            return;
+        }
+
+        set_transient($transient, $seen, self::CAPTCHA_WINDOW);
+    }
+
+    public static function captchaTransient(int $formId, string $type): string
+    {
+        return 'gds_monitoring_captcha_'.$formId.'_'.$type;
+    }
+
+    private static function clientIp(): ?string
+    {
+        $raw = is_string($_SERVER['REMOTE_ADDR'] ?? null) ? trim($_SERVER['REMOTE_ADDR']) : '';
+        $ip = $raw !== '' && filter_var($raw, FILTER_VALIDATE_IP) !== false ? $raw : null;
+
+        /**
+         * Filter the client IP used to deduplicate captcha refusals per visitor.
+         * Return null to disable per-IP deduplication.
+         */
+        $filtered = apply_filters('gds/monitoring/captcha_client_ip', $ip);
+
+        return is_string($filtered) && filter_var($filtered, FILTER_VALIDATE_IP) !== false ? $filtered : null;
     }
 
     /**

@@ -3,6 +3,7 @@
 namespace GeneroWP\Monitoring\Tests\Integration;
 
 use GeneroWP\Monitoring\Checks\FormRefusals;
+use GeneroWP\Monitoring\ScriptMarker;
 use GeneroWP\Monitoring\Tests\Support\TestCase;
 
 class FormRefusalsTest extends TestCase
@@ -156,6 +157,83 @@ class FormRefusalsTest extends TestCase
 
         $form = \GFAPI::get_form($formId);
         apply_filters('gform_pre_render', $form);
+
+        $this->assertSame([], $this->lines);
+    }
+
+    public function test_captcha_refusals_report_after_threshold_distinct_real_browsers(): void
+    {
+        $formId = $this->form();
+        $check = new FormRefusals;
+        $prevPost = $_POST;
+        $prevIp = $_SERVER['REMOTE_ADDR'] ?? null;
+
+        $field = new \stdClass;
+        $field->id = 8;
+        $field->type = 'altcha';
+        $field->failed_validation = true;
+        $result = ['is_valid' => false, 'form' => ['id' => $formId, 'fields' => [$field]]];
+
+        try {
+            // Bot submission without ScriptMarker is ignored.
+            unset($_POST[ScriptMarker::INPUT]);
+            $_SERVER['REMOTE_ADDR'] = '203.0.113.10';
+            $check->validated($result);
+
+            // Same visitor retrying multiple times counts only once.
+            $_POST[ScriptMarker::INPUT] = '1';
+            $check->validated($result);
+            $check->validated($result);
+            $check->validated($result);
+            $this->assertSame([], $this->lines);
+
+            // Second distinct IP still below threshold.
+            $_SERVER['REMOTE_ADDR'] = '203.0.113.11';
+            $check->validated($result);
+            $this->assertSame([], $this->lines);
+
+            // Third distinct IP trips the alert.
+            $_SERVER['REMOTE_ADDR'] = '203.0.113.12';
+            $check->validated($result);
+        } finally {
+            $_POST = $prevPost;
+            if ($prevIp === null) {
+                unset($_SERVER['REMOTE_ADDR']);
+            } else {
+                $_SERVER['REMOTE_ADDR'] = $prevIp;
+            }
+            delete_transient(FormRefusals::captchaTransient($formId, 'altcha'));
+        }
+
+        $this->assertSame([
+            "gds-monitoring: report gform blog 1: captcha refused form {$formId} (altcha): 3 visitors in 60 min",
+        ], $this->lines);
+    }
+
+    public function test_captcha_refusals_outside_the_window_do_not_accumulate(): void
+    {
+        $formId = $this->form();
+        $check = new FormRefusals;
+        $prevIp = $_SERVER['REMOTE_ADDR'] ?? null;
+        $now = time();
+
+        try {
+            $_SERVER['REMOTE_ADDR'] = '203.0.113.20';
+            $check->recordCaptchaRefusal($formId, 'captcha', $now - FormRefusals::CAPTCHA_WINDOW - 10);
+
+            $_SERVER['REMOTE_ADDR'] = '203.0.113.21';
+            $check->recordCaptchaRefusal($formId, 'captcha', $now - 60);
+
+            $_SERVER['REMOTE_ADDR'] = '203.0.113.22';
+            $check->recordCaptchaRefusal($formId, 'captcha', $now);
+        } finally {
+            if ($prevIp === null) {
+                unset($_SERVER['REMOTE_ADDR']);
+            } else {
+                $_SERVER['REMOTE_ADDR'] = $prevIp;
+            }
+            delete_transient(FormRefusals::captchaTransient($formId, 'captcha'));
+        }
 
         $this->assertSame([], $this->lines);
     }
