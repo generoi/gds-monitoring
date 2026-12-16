@@ -14,7 +14,10 @@ use GeneroWP\Monitoring\ScriptMarker;
  * - a multi-file upload refused for an expired nonce ("Your session has
  *   expired"), the file sent before the form is;
  * - a multi-file upload the server failed (too large for post_max_size, no
- *   temp folder, a file that couldn't be written).
+ *   temp folder, a file that couldn't be written);
+ * - a form rendered or validated with an unregistered field type (the plugin
+ *   owning that field is deactivated or unhooked itself, falling back to bare
+ *   GF_Field).
  */
 final class FormRefusals implements Check
 {
@@ -28,9 +31,23 @@ final class FormRefusals implements Check
 
     public function register(): void
     {
+        add_filter('gform_pre_render', [$this, 'preRender'], 10, 1);
         add_filter('gform_validation', [$this, 'validated'], 999);
         // Before Gravity Forms answers the upload on wp (10).
         add_action('wp', [$this, 'startUpload'], 0);
+    }
+
+    /**
+     * @param  mixed  $form
+     * @return mixed
+     */
+    public function preRender($form)
+    {
+        if (is_array($form) && ! is_admin()) {
+            $this->reportUnregisteredFields($form);
+        }
+
+        return $form;
     }
 
     /**
@@ -39,7 +56,9 @@ final class FormRefusals implements Check
      */
     public function validated(array $result): array
     {
-        $form = $result['form'] ?? [];
+        $form = is_array($result['form'] ?? null) ? $result['form'] : [];
+        $this->reportUnregisteredFields($form);
+
         $failed = [];
         foreach ($form['fields'] ?? [] as $field) {
             if (is_object($field) && $this->failedState($field)) {
@@ -57,6 +76,51 @@ final class FormRefusals implements Check
         }
 
         return $result;
+    }
+
+    /**
+     * A field whose type is not registered with GF_Fields falls back to bare
+     * GF_Field (never rendering its input, while still failing isRequired on
+     * submit). Always a broken or unhooked integration, never visitor error.
+     *
+     * @param  array<string,mixed>  $form
+     */
+    public function reportUnregisteredFields(array $form): void
+    {
+        if (! class_exists('GF_Field') || ! class_exists('GF_Fields')) {
+            return;
+        }
+
+        $formId = (int) ($form['id'] ?? 0);
+        if ($formId <= 0) {
+            return;
+        }
+
+        $missing = [];
+        foreach ($form['fields'] ?? [] as $field) {
+            if (! $field instanceof \GF_Field || $field::class !== \GF_Field::class) {
+                continue;
+            }
+            $type = ! empty($field->inputType) && is_string($field->inputType)
+                ? $field->inputType
+                : (is_string($field->type ?? null) ? $field->type : '');
+            if ($type !== '' && ! \GF_Fields::exists($type)) {
+                $missing[$type] = true;
+            }
+        }
+
+        if (! $missing) {
+            return;
+        }
+
+        $types = array_keys($missing);
+        sort($types);
+
+        Reports::write('gform', sprintf(
+            'unregistered field form %d: %s',
+            $formId,
+            Log::clean(implode(',', $types))
+        ), 'unregistered-field-'.$formId);
     }
 
     /**

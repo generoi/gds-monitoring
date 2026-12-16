@@ -116,4 +116,47 @@ class FormRefusalsTest extends TestCase
 
         $this->assertSame(['gds-monitoring: report gform blog 1: upload failed form 0 field 0 (500): Failed to upload file.'], $this->lines);
     }
+
+    public function test_unregistered_field_type_is_logged_on_validation_and_throttled(): void
+    {
+        $formId = $this->form(['fields' => [
+            ['id' => 1, 'type' => 'email', 'label' => 'Email'],
+            ['id' => 2, 'type' => 'lianamailer', 'label' => 'Consent', 'isRequired' => true],
+        ]]);
+
+        \GFAPI::submit_form($formId, ['input_1' => 'jane@example.com']);
+        \GFAPI::submit_form($formId, ['input_1' => 'jane@example.com']);
+
+        $this->assertSame([
+            "gds-monitoring: report gform blog 1: unregistered field form {$formId}: lianamailer",
+        ], $this->lines);
+    }
+
+    public function test_unregistered_field_type_is_logged_on_frontend_pre_render(): void
+    {
+        $formId = $this->form(['fields' => [
+            ['id' => 1, 'type' => 'email', 'label' => 'Email'],
+            ['id' => 2, 'type' => 'missing_addon_field', 'label' => 'Addon'],
+        ]]);
+
+        $form = \GFAPI::get_form($formId);
+        apply_filters('gform_pre_render', $form);
+
+        $this->assertSame([
+            "gds-monitoring: report gform blog 1: unregistered field form {$formId}: missing_addon_field",
+        ], $this->lines);
+    }
+
+    public function test_registered_compound_fields_are_not_logged_as_unregistered(): void
+    {
+        $formId = $this->form(['fields' => [
+            ['id' => 1, 'type' => 'product', 'inputType' => 'singleproduct', 'label' => 'Item', 'basePrice' => '10'],
+            ['id' => 2, 'type' => 'text', 'label' => 'Name'],
+        ]]);
+
+        $form = \GFAPI::get_form($formId);
+        apply_filters('gform_pre_render', $form);
+
+        $this->assertSame([], $this->lines);
+    }
 }
