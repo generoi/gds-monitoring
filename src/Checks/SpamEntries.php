@@ -38,8 +38,18 @@ final class SpamEntries implements Check
         $formId = (int) $form['id'];
         $spam = \GFFormDisplay::$submission[$formId]['spam_filter'] ?? [];
         // CleanTalk records no spam filter, only its own verdict.
+        $cleantalkReason = ! empty($GLOBALS['ct_gform_is_spam'])
+            ? trim((string) preg_replace('/\s+/', ' ', wp_strip_all_tags((string) ($GLOBALS['ct_gform_response'] ?? ''))))
+            : '';
         if (! $spam && ! empty($GLOBALS['ct_gform_is_spam'])) {
-            $spam = ['filter' => 'CleanTalk', 'reason' => wp_strip_all_tags((string) ($GLOBALS['ct_gform_response'] ?? ''))];
+            $spam = ['filter' => 'CleanTalk', 'reason' => $cleantalkReason];
+        }
+
+        // If CleanTalk independently confirmed a bot verdict (e.g. sender
+        // blacklisted), skip even when Gravity Forms also flagged a script
+        // reason and ScriptMarker ran (stealth headless spam bots).
+        if ($cleantalkReason !== '' && $this->matches($this->botReasons(), $cleantalkReason)) {
+            return;
         }
 
         // Matched as written, masked only for the log.
