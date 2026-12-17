@@ -41,14 +41,14 @@ add_action('wp_enqueue_scripts', function (): void {
 // browser blocks the first before any request, and the second fails to resolve.
 add_action('send_headers', function (): void {
     if (isset($_GET['gds_e2e_csp'])) {
-        header("Content-Security-Policy: img-src 'self' https://allowed.invalid; media-src 'self'");
-        header("Content-Security-Policy-Report-Only: img-src 'self'");
+        header("Content-Security-Policy: img-src 'self' data: https://allowed.invalid; media-src 'self'");
+        header("Content-Security-Policy-Report-Only: img-src 'self' data:");
     }
 });
 add_action('wp_footer', function (): void {
     if (isset($_GET['gds_e2e_csp'])) {
         echo '<img src="https://blocked.invalid/px.gif" alt=""><img src="https://allowed.invalid/px.gif" alt="">';
-        echo '<script>(function(){var a=document.createElement("audio");a.src=URL.createObjectURL(new Blob([],{type:"audio/mpeg"}));document.body.appendChild(a);})();</script>';
+        echo '<script>(function(){var a=document.createElement("audio");a.preload="auto";a.src=URL.createObjectURL(new Blob([new Uint8Array(16)],{type:"audio/mpeg"}));document.body.appendChild(a);a.load();})();</script>';
     }
 });
 
