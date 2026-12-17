@@ -3,7 +3,7 @@ import { lines, setup } from './wp';
 
 /**
  * Visitors' browsers sending the errors the site's own scripts throw and the
- * files they fail to load: each seen on 5 page views is reported once; an
+ * files they fail to load: each seen on 3 page views is reported once; an
  * inline script's error is not, nor a file that is on the server. Requests
  * the site's CSP blocks, the same way.
  */
@@ -63,6 +63,7 @@ test('a request the CSP blocked is reported once; a report-only one apart', asyn
 
     await expect.poll(() => lines().sort()).toEqual([
         'gds-monitoring: report csp blog 1: img-src blocked https://blocked.invalid',
+        'gds-monitoring: report csp blog 1: media-src blocked blob:',
         'gds-monitoring: report csp-report-only blog 1: img-src blocked https://allowed.invalid',
         'gds-monitoring: report csp-report-only blog 1: img-src blocked https://blocked.invalid',
     ]);
