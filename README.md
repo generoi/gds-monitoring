@@ -27,7 +27,7 @@ Each is a class in `src/Checks/`.
 | `RedirectLoops` | A frontend `GET`/`HEAD` redirect (`x_redirect_by`) to the exact same URL or an `https://` → `http://` downgrade on the same host (which loops in any browser with HSTS); and hourly on sites serving HTTPS, a plain `http://` `home`/`siteurl` option or `http://` URLs cached in Polylang's `pll_languages_list` transient. Each kind once per 12 h | `report redirect blog 2: 301 https downgrade (Polylang Pro): /sv/ -> http://snellmanpetfood.com/sv/` / `report redirect blog 2: http home, siteurl option on https site: http://snellmanpetfood.com` |
 | `FeedsNotRun` | Hourly: an active feed with no run recorded for entries 1–24 h old that meet its condition | `report gform blog 2: feed not run form 4 feed 1 (gravityformsmailchimp): 4 of 9 entries in the last 24 h` |
 | `FormSilence` | Hourly: an active form placed on the site, with 10+ entries in 90 days, quiet for 1.5× its longest gap in them, and at least a day | `report gform blog 2: silent form 4: no entry for 40 h, longest gap in 90 days 15 h` |
-| `JsErrors` | An error thrown in visitors' browsers by one of the site's own script files, a script or stylesheet of its own missing from the server, or a request to another origin its CSP blocked, sent from 5 page views within a day (see [below](#errors-in-visitors-browsers)). The first per error in 12 h | `report js blog 1: TypeError: Cannot read properties of null (reading 'click') at themes/gds/public/app.js:12` / `report csp blog 1: img-src blocked https://px.vendor.example` |
+| `JsErrors` | An error thrown in visitors' browsers by one of the site's own script files, a script or stylesheet of its own missing from the server, or a request to another origin (or `blob:`/`data:` resource) its CSP blocked, sent from 3 distinct client IPs within a day (see [below](#errors-in-visitors-browsers)). The first per error in 12 h | `report js blog 1: TypeError: Cannot read properties of null (reading 'click') at themes/gds/public/app.js:12` / `report csp blog 1: img-src blocked https://px.vendor.example` |
 | `Reports` | Another plugin reports a problem only it can see (see below). The first per source in 12 h | `report plm blog 1: Failed to sync recipe: cURL error 28: …` |
 | `Jobs` | Hourly: a job another plugin said it completed (see below) has gone longer than the max age it gave. Watched only once it has completed on the site | `report job blog 1: overdue plm recipes: last completed 30 h ago` |
 | `Heartbeat` | Once a day, so a site that stopped logging can be told from a quiet one | `heartbeat` |
@@ -125,12 +125,16 @@ cached page naming a bundle the last deploy removed. One that is there failed
 on the visitor's connection.
 
 A request the site's Content Security Policy blocked is sent too, as
-`report csp blog 1: connect-src blocked https://px.vendor.example`: a vendor
-added in GTM whose pixel or endpoint the policy doesn't list, which otherwise
-fails silently. Only by directive and origin. A report-only policy's violation
-is reported as `report csp-report-only …`: nothing was blocked yet, but it will
-be once the policy enforces. Not sent: inline code and eval (an extension's
-look the same), and what an extension's own script asked for.
+`report csp blog 1: connect-src blocked https://px.vendor.example` (or
+`media-src blocked blob:` for `blob:`/`data:` blocks on media, worker, frame,
+image, font, connect, object or manifest directives): a vendor added in GTM
+whose pixel or endpoint the policy doesn't list, or a player switching to
+`blob:` media, which otherwise fails silently. Only by directive and origin
+(or scheme). A report-only policy's violation is reported as
+`report csp-report-only …`: nothing was blocked yet, but it will be once the
+policy enforces. Not sent: inline code, eval, `blob:`/`data:` scripts or
+styles (an extension's look the same), and what an extension's own script
+asked for.
 
 The site keeps a count per error (message, file, line) or block (directive,
 origin) for a day. Once one is reported, page views sending it only read for

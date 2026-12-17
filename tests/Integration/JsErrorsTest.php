@@ -101,7 +101,7 @@ class JsErrorsTest extends TestCase
         }
     }
 
-    public function test_an_error_from_5_page_views_is_reported_once(): void
+    public function test_an_error_from_3_page_views_is_reported_once(): void
     {
         for ($i = 0; $i < 10; $i++) {
             $this->send();
@@ -110,9 +110,9 @@ class JsErrorsTest extends TestCase
         $this->assertSame([self::LINE], $this->lines);
     }
 
-    public function test_an_error_from_4_page_views_is_not_reported(): void
+    public function test_an_error_from_2_page_views_is_not_reported(): void
     {
-        for ($i = 0; $i < 4; $i++) {
+        for ($i = 0; $i < 2; $i++) {
             $this->send();
         }
         $this->send('ReferenceError: jQuery is not defined');
@@ -129,7 +129,7 @@ class JsErrorsTest extends TestCase
 
     public function test_page_views_more_than_a_day_apart_do_not_add_up(): void
     {
-        for ($i = 0; $i < 4; $i++) {
+        for ($i = 0; $i < 2; $i++) {
             $this->send();
         }
         $this->expire();
@@ -140,11 +140,11 @@ class JsErrorsTest extends TestCase
 
     public function test_an_error_still_sent_12_hours_later_is_reported_again(): void
     {
-        for ($i = 0; $i < 5; $i++) {
+        for ($i = 0; $i < JsErrors::THRESHOLD; $i++) {
             $this->send();
         }
         $this->expire();
-        for ($i = 0; $i < 5; $i++) {
+        for ($i = 0; $i < JsErrors::THRESHOLD; $i++) {
             $this->send();
         }
 
@@ -153,7 +153,7 @@ class JsErrorsTest extends TestCase
 
     public function test_an_error_reported_writes_nothing_while_throttled(): void
     {
-        for ($i = 0; $i < 5; $i++) {
+        for ($i = 0; $i < JsErrors::THRESHOLD; $i++) {
             $this->send();
         }
         $stored = $this->stored();
@@ -243,13 +243,48 @@ class JsErrorsTest extends TestCase
         (new JsErrors)->handle((string) wp_json_encode(['errors' => [$entry]]));
     }
 
-    public function test_a_request_the_csp_blocked_on_5_page_views_is_reported_once(): void
+    public function test_a_request_the_csp_blocked_on_3_page_views_is_reported_once(): void
     {
         for ($i = 0; $i < 10; $i++) {
             $this->blockedBeacon(['directive' => 'connect-src', 'blocked' => 'https://Px.Vendor.example']);
         }
 
         $this->assertSame(['gds-monitoring: report csp blog 1: connect-src blocked https://px.vendor.example'], $this->lines);
+    }
+
+    public function test_blob_and_data_csp_blocks_on_resource_directives_are_reported(): void
+    {
+        for ($i = 0; $i < JsErrors::THRESHOLD; $i++) {
+            $this->blockedBeacon(['directive' => 'media-src', 'blocked' => 'blob:']);
+            $this->blockedBeacon(['directive' => 'worker-src', 'blocked' => 'BLOB:']);
+            $this->blockedBeacon(['directive' => 'media-src', 'blocked' => 'data:', 'reportOnly' => true]);
+        }
+
+        $this->assertSame([
+            'gds-monitoring: report csp blog 1: media-src blocked blob:',
+            'gds-monitoring: report csp blog 1: worker-src blocked blob:',
+            'gds-monitoring: report csp-report-only blog 1: media-src blocked data:',
+        ], $this->lines);
+    }
+
+    public function test_blob_and_data_csp_blocks_on_script_or_style_directives_are_ignored(): void
+    {
+        $entries = [
+            ['directive' => 'script-src', 'blocked' => 'blob:'],
+            ['directive' => 'script-src-elem', 'blocked' => 'data:'],
+            ['directive' => 'style-src', 'blocked' => 'data:'],
+            ['directive' => 'style-src-elem', 'blocked' => 'blob:'],
+            ['directive' => 'media-src', 'blocked' => 'blob:https://example.org/abc'],
+            ['directive' => 'media-src', 'blocked' => 'filesystem:'],
+        ];
+        foreach ($entries as $entry) {
+            for ($i = 0; $i < JsErrors::THRESHOLD; $i++) {
+                $this->blockedBeacon($entry);
+            }
+        }
+
+        $this->assertSame([], $this->lines);
+        $this->assertSame([], $this->stored());
     }
 
     public function test_a_report_only_violation_is_reported_apart_from_a_block(): void
@@ -580,7 +615,7 @@ class JsErrorsTest extends TestCase
 
     public function test_one_stray_beacon_after_12_hours_does_not_re_alert(): void
     {
-        for ($i = 0; $i < 5; $i++) {
+        for ($i = 0; $i < JsErrors::THRESHOLD; $i++) {
             $this->send();
         }
         $this->assertSame([self::LINE], $this->lines);
@@ -597,7 +632,7 @@ class JsErrorsTest extends TestCase
         $this->send();
         $this->assertSame([self::LINE], $this->lines);
 
-        for ($i = 0; $i < 4; $i++) {
+        for ($i = 0; $i < JsErrors::THRESHOLD - 1; $i++) {
             $this->send();
         }
         $this->assertSame([self::LINE, self::LINE], $this->lines);
@@ -656,13 +691,11 @@ class JsErrorsTest extends TestCase
         }
         $this->assertSame([], $this->lines);
 
-        // 3 more distinct IPs bring total to 4 — still under THRESHOLD.
-        for ($i = 0; $i < 3; $i++) {
-            $this->send();
-        }
+        // 1 more distinct IP brings total to 2 — still under THRESHOLD.
+        $this->send();
         $this->assertSame([], $this->lines);
 
-        // A 5th distinct IP crosses THRESHOLD and reports once.
+        // A 3rd distinct IP crosses THRESHOLD and reports once.
         $this->send();
         $this->assertSame([self::LINE], $this->lines);
     }
@@ -673,7 +706,7 @@ class JsErrorsTest extends TestCase
         $this->send(self::MESSAGE, null, 12, '146.59.84.224');
         $this->send('ReferenceError: Cookies is not defined', null, 2, '146.59.84.224');
 
-        for ($i = 0; $i < 4; $i++) {
+        for ($i = 0; $i < JsErrors::THRESHOLD - 1; $i++) {
             $this->send('ReferenceError: Cookies is not defined', null, 2);
         }
 
@@ -689,7 +722,7 @@ class JsErrorsTest extends TestCase
             'errors' => [['message' => self::MESSAGE, 'file' => self::path(), 'line' => 12]],
         ]);
 
-        for ($i = 0; $i < 5; $i++) {
+        for ($i = 0; $i < JsErrors::THRESHOLD; $i++) {
             (new JsErrors)->handle($body);
         }
 
@@ -701,7 +734,7 @@ class JsErrorsTest extends TestCase
         add_filter('gds/monitoring/js_client_ip', '__return_null');
 
         try {
-            for ($i = 0; $i < 5; $i++) {
+            for ($i = 0; $i < JsErrors::THRESHOLD; $i++) {
                 $this->send(ip: '146.59.84.224');
             }
 

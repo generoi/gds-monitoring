@@ -39,7 +39,7 @@ final class JsErrors implements Check, Scheduled
     /** The message the script sends for a file that failed to load. */
     public const MISSING = 'failed to load';
 
-    public const THRESHOLD = 5;
+    public const THRESHOLD = 3;
 
     /** Errors one page view sends at most, separately for JS errors and CSP blocks. */
     public const PER_PAGE = 5;
@@ -81,6 +81,19 @@ final class JsErrors implements Check, Scheduled
         'base-uri',
         'navigate-to',
         'prefetch-src',
+    ];
+
+    /** Directives where scheme-based blocks (blob:, data:) indicate real site issues rather than extension noise. */
+    private const CSP_SCHEME_DIRECTIVES = [
+        'media-src',
+        'worker-src',
+        'child-src',
+        'frame-src',
+        'img-src',
+        'font-src',
+        'connect-src',
+        'object-src',
+        'manifest-src',
     ];
 
     public function register(): void
@@ -268,22 +281,30 @@ final class JsErrors implements Check, Scheduled
     /**
      * One page view had a request blocked by the site's Content Security
      * Policy: a vendor added in GTM whose pixel or endpoint the policy doesn't
-     * list. Only another origin, by its scheme and host: not inline code or
-     * eval (an extension's look the same) and not a path, which says nothing
-     * more and could carry anything. A report-only policy's is logged as
-     * `csp-report-only`: nothing was blocked yet, but it will be once the
-     * policy enforces.
+     * list, or a media/worker/resource blocked on a blob: or data: URL. Only
+     * another origin (scheme and host) or an allowed scheme on resource
+     * directives: not inline code or eval (an extension's look the same) and
+     * not a path, which says nothing more and could carry anything. A
+     * report-only policy's is logged as `csp-report-only`: nothing was blocked
+     * yet, but it will be once the policy enforces.
      *
      * @param  string  $directive  the one that blocked it, as connect-src
-     * @param  string  $blocked  the blocked origin, as https://px.example
+     * @param  string  $blocked  the blocked origin or scheme, as https://px.example or blob:
      */
     public function blocked(string $directive, string $blocked, bool $reportOnly = false): void
     {
-        if (! in_array($directive, self::CSP_DIRECTIVES, true) || ! preg_match('#^https?://[a-z0-9.-]{1,100}(?::\d{1,5})?$#i', $blocked)) {
+        if (! in_array($directive, self::CSP_DIRECTIVES, true)) {
             return;
         }
 
-        $this->count($reportOnly ? 'csp-report-only' : 'csp', $directive.' blocked '.strtolower($blocked), self::ignoredBlocked($directive, $blocked));
+        $blocked = strtolower($blocked);
+        $isOrigin = preg_match('#^https?://[a-z0-9.-]{1,100}(?::\d{1,5})?$#', $blocked) === 1;
+        $isScheme = in_array($blocked, ['blob:', 'data:'], true) && in_array($directive, self::CSP_SCHEME_DIRECTIVES, true);
+        if (! $isOrigin && ! $isScheme) {
+            return;
+        }
+
+        $this->count($reportOnly ? 'csp-report-only' : 'csp', $directive.' blocked '.$blocked, self::ignoredBlocked($directive, $blocked));
     }
 
     /**
@@ -531,6 +552,7 @@ final class JsErrors implements Check, Scheduled
         $url = wp_json_encode(wp_parse_url(home_url('/'), PHP_URL_PATH).'?'.self::PARAM);
         $missing = wp_json_encode(self::MISSING);
         $max = self::PER_PAGE;
+        $schemeDirs = wp_json_encode(self::CSP_SCHEME_DIRECTIVES);
 
         return <<<JS
             (function () {
@@ -539,6 +561,7 @@ final class JsErrors implements Check, Scheduled
                 var d = document, origin = location.origin, queue = [], seen = {}, jsCount = 0, cspCount = 0;
                 var noise = /Failed to fetch|NetworkError|Load failed|AbortError|ResizeObserver loop/i;
                 var cspNoise = /^https?:\/\/(?:www\.gstatic\.com\/_\/translate_http\/|(?:translate(?:-pa)?\.googleapis\.com|(?:[a-z0-9-]+\.)*perplexity\.ai)(?::\d{1,5})?(?:[\/?#]|$))/i;
+                var cspSchemeDirs = {$schemeDirs};
                 var cspAllowed = function (policy, dir, uri) {
                     if (!policy || !dir) return false;
                     var map = {}, parts = String(policy).split(';'), i, t, name, vals, u;
@@ -550,11 +573,20 @@ final class JsErrors implements Check, Scheduled
                     var chain = [dir.toLowerCase()];
                     if (chain[0] === 'script-src-elem' || chain[0] === 'script-src-attr') chain.push('script-src');
                     else if (chain[0] === 'style-src-elem' || chain[0] === 'style-src-attr') chain.push('style-src');
+                    else if (chain[0] === 'worker-src') chain.push('child-src', 'script-src');
                     if (chain[0] !== 'frame-ancestors' && chain[0] !== 'form-action' && chain[0] !== 'base-uri') chain.push('default-src');
                     for (i = 0; i < chain.length; i++) {
                         if (chain[i] in map) { vals = map[chain[i]]; break; }
                     }
                     if (!vals || vals.indexOf("'strict-dynamic'") !== -1) return false;
+                    var sm = /^(blob|data)(?::|$)/i.exec(uri);
+                    if (sm) {
+                        var target = sm[1].toLowerCase() + ':';
+                        for (i = 0; i < vals.length; i++) {
+                            if (vals[i].toLowerCase() === target) return true;
+                        }
+                        return false;
+                    }
                     try { u = new URL(uri); } catch (e) { return false; }
                     var scheme = u.protocol.toLowerCase(), host = u.hostname.toLowerCase(), port = u.port || (scheme === 'https:' ? '443' : '80');
                     for (i = 0; i < vals.length; i++) {
@@ -591,13 +623,21 @@ final class JsErrors implements Check, Scheduled
                     else if (el === window) add(event.message, event.filename, event.lineno);
                 }, true);
                 d.addEventListener('securitypolicyviolation', function (event) {
-                    var uri = event.blockedURI || '', blocked = /^https?:\/\/[^\/?#]+/.exec(uri), reportOnly = event.disposition === 'report', key;
-                    if (!blocked || blocked[0] === origin || cspNoise.test(uri) || cspAllowed(event.originalPolicy, event.effectiveDirective, uri) || !/^(https?:|$)/.test(event.sourceFile || '')) return;
-                    key = event.effectiveDirective + '|' + blocked[0] + '|' + reportOnly;
+                    var uri = event.blockedURI || '', dir = (event.effectiveDirective || '').toLowerCase(), reportOnly = event.disposition === 'report', m, blocked, key;
+                    if ((m = /^https?:\/\/[^\/?#]+/.exec(uri))) {
+                        if (m[0] === origin || cspNoise.test(uri)) return;
+                        blocked = m[0];
+                    } else if ((m = /^(blob|data)(?::|$)/i.exec(uri)) && cspSchemeDirs.indexOf(dir) !== -1) {
+                        blocked = m[1].toLowerCase() + ':';
+                    } else {
+                        return;
+                    }
+                    if (cspAllowed(event.originalPolicy, dir, uri) || !/^(https?:|$)/.test(event.sourceFile || '')) return;
+                    key = dir + '|' + blocked + '|' + reportOnly;
                     if (seen[key] || cspCount >= {$max}) return;
                     seen[key] = true;
                     cspCount++;
-                    queue.push(reportOnly ? { directive: event.effectiveDirective, blocked: blocked[0], reportOnly: true } : { directive: event.effectiveDirective, blocked: blocked[0] });
+                    queue.push(reportOnly ? { directive: dir, blocked: blocked, reportOnly: true } : { directive: dir, blocked: blocked });
                 });
                 window.addEventListener('unhandledrejection', function (event) {
                     var reason = event.reason, at = reason && reason.stack ? String(reason.stack).match(/(https?:\/\/[^\s()]+?):(\d+):\d+/) : null;
