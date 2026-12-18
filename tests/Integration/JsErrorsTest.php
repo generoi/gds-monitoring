@@ -541,6 +541,7 @@ class JsErrorsTest extends TestCase
         $this->assertStringContainsString('cspCount', $head);
         $this->assertStringContainsString('translate_http', $head);
         $this->assertStringContainsString('perplexity\.ai', $head);
+        $this->assertStringContainsString('event.colno', $head);
     }
 
     public function test_unknown_csp_directives_are_rejected(): void
@@ -742,5 +743,25 @@ class JsErrorsTest extends TestCase
         } finally {
             remove_filter('gds/monitoring/js_client_ip', '__return_null');
         }
+    }
+
+    public function test_column_number_is_included_only_for_line_one_errors(): void
+    {
+        for ($i = 0; $i < JsErrors::THRESHOLD; $i++) {
+            $_SERVER['REMOTE_ADDR'] = $this->nextIp();
+            (new JsErrors)->handle((string) wp_json_encode([
+                'errors' => [
+                    ['message' => 'TypeError: Illegal invocation', 'file' => self::path(), 'line' => 1, 'col' => 12345],
+                    ['message' => self::MESSAGE, 'file' => self::path(), 'line' => 12, 'col' => 9],
+                    ['message' => 'RangeError: nope', 'file' => self::path(), 'line' => 1, 'col' => 0],
+                ],
+            ]));
+        }
+
+        $this->assertSame([
+            'gds-monitoring: report js blog 1: TypeError: Illegal invocation at plugins/gds-monitoring/tests/e2e/throws.js:1:12345',
+            self::LINE,
+            'gds-monitoring: report js blog 1: RangeError: nope at plugins/gds-monitoring/tests/e2e/throws.js:1',
+        ], $this->lines);
     }
 }

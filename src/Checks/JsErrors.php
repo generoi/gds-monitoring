@@ -209,7 +209,7 @@ final class JsErrors implements Check, Scheduled
     }
 
     /**
-     * One page view's beacon: {"errors": [{"message", "file", "line"} or
+     * One page view's beacon: {"errors": [{"message", "file", "line", "col"?} or
      * {"directive", "blocked", "reportOnly"?}, …]}. Anything else is ignored.
      */
     public function handle(string $body): void
@@ -245,11 +245,12 @@ final class JsErrors implements Check, Scheduled
             $message = mb_substr($error['message'], 0, 300);
             $file = substr($error['file'], 0, 500);
             $line = is_int($error['line'] ?? null) ? max(0, $error['line']) : 0;
+            $col = $line === 1 && is_int($error['col'] ?? null) ? max(0, $error['col']) : 0;
             // A page view counts once per error, however often it's listed.
-            if (! isset($seen[$key = $message.'|'.$file.'|'.$line])) {
+            if (! isset($seen[$key = $message.'|'.$file.'|'.$line.($col > 0 ? '|'.$col : '')])) {
                 $seen[$key] = true;
                 $jsCount++;
-                $this->seen($message, $file, $line);
+                $this->seen($message, $file, $line, $col);
             }
         }
     }
@@ -262,7 +263,7 @@ final class JsErrors implements Check, Scheduled
      *
      * @param  string  $file  the script's path on the site, as /app/themes/x/app.js
      */
-    public function seen(string $message, string $file, int $line): void
+    public function seen(string $message, string $file, int $line, int $col = 0): void
     {
         $file = rawurldecode($file);
         if ($message === self::MISSING) {
@@ -275,7 +276,8 @@ final class JsErrors implements Check, Scheduled
         }
 
         $short = (string) preg_replace('#^.*?/(?:app|wp-content)/#', '', $file);
-        $this->count('js', Log::clean($message, 60).' at '.Log::clean($short.($line ? ':'.$line : ''), 60));
+        $loc = $line > 0 ? ':'.$line.($line === 1 && $col > 0 ? ':'.$col : '') : '';
+        $this->count('js', Log::clean($message, 60).' at '.Log::clean($short, 60).$loc);
     }
 
     /**
@@ -597,15 +599,19 @@ final class JsErrors implements Check, Scheduled
                     }
                     return false;
                 };
-                var add = function (message, file, line) {
+                var add = function (message, file, line, col) {
                     message = String(message || '').replace(/^Uncaught /, '').slice(0, 300);
                     if (!message || noise.test(message) || !file || file.indexOf(origin + '/') !== 0) return;
                     var path = file.slice(origin.length).split(/[?#]/)[0].slice(0, 500);
-                    var key = message + '|' + path + '|' + line;
+                    line = line || 0;
+                    col = line === 1 && col > 0 ? col : 0;
+                    var key = message + '|' + path + '|' + line + (col ? '|' + col : '');
                     if (!(message === {$missing} ? /\.(?:js|css)$/ : /\.js$/).test(path) || seen[key] || jsCount >= {$max}) return;
                     seen[key] = true;
                     jsCount++;
-                    queue.push({ message: message, file: path, line: line || 0 });
+                    var entry = { message: message, file: path, line: line };
+                    if (col) entry.col = col;
+                    queue.push(entry);
                 };
                 var flush = function () {
                     if (!queue.length) return;
@@ -620,7 +626,7 @@ final class JsErrors implements Check, Scheduled
                     var el = event.target;
                     if (el && el.tagName === 'SCRIPT') add({$missing}, el.src, 0);
                     else if (el && el.tagName === 'LINK' && /stylesheet/i.test(el.rel)) add({$missing}, el.href, 0);
-                    else if (el === window) add(event.message, event.filename, event.lineno);
+                    else if (el === window) add(event.message, event.filename, event.lineno, event.colno);
                 }, true);
                 d.addEventListener('securitypolicyviolation', function (event) {
                     var uri = event.blockedURI || '', dir = (event.effectiveDirective || '').toLowerCase(), reportOnly = event.disposition === 'report', m, blocked, key;
@@ -640,8 +646,8 @@ final class JsErrors implements Check, Scheduled
                     queue.push(reportOnly ? { directive: dir, blocked: blocked, reportOnly: true } : { directive: dir, blocked: blocked });
                 });
                 window.addEventListener('unhandledrejection', function (event) {
-                    var reason = event.reason, at = reason && reason.stack ? String(reason.stack).match(/(https?:\/\/[^\s()]+?):(\d+):\d+/) : null;
-                    if (at) add((reason.name ? reason.name + ': ' : '') + (reason.message || ''), at[1], +at[2]);
+                    var reason = event.reason, at = reason && reason.stack ? String(reason.stack).match(/(https?:\/\/[^\s()]+?):(\d+):(\d+)/) : null;
+                    if (at) add((reason.name ? reason.name + ': ' : '') + (reason.message || ''), at[1], +at[2], +at[3]);
                 });
             })();
             JS;
