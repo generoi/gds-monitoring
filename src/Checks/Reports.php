@@ -21,7 +21,8 @@ use GeneroWP\Monitoring\Throttle;
  * A fourth argument, true, marks it critical: a visitor's request may not
  * have reached its recipient. It is sent at level `critical` and right away
  * rather than in the next batch, and Genero Tools posts it to Chat on sites
- * that opt in. Everything else is a warning, seen in the daily digest.
+ * that opt in. Everything else is a warning, seen in the daily digest. A
+ * site overrides the flag with the `gds/monitoring/report/critical` filter.
  */
 final class Reports implements Check
 {
@@ -58,6 +59,13 @@ final class Reports implements Check
         if ($throttle !== false && ! Throttle::allow('report-'.($throttle ?: $source), self::THROTTLE, $now ?: time())) {
             return;
         }
+
+        /**
+         * Whether this report is critical, posted to Chat right away. A site
+         * changes what counts for it here, e.g. to keep a feed it doesn't
+         * rely on out of Chat, or to make one of its own reports critical.
+         */
+        $critical = (bool) apply_filters('gds/monitoring/report/critical', $critical, $source, $message);
 
         $blogId = get_current_blog_id();
         $sigKey = is_string($throttle) && $throttle !== ''

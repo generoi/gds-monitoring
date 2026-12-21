@@ -165,6 +165,16 @@ mail sends, Gravity Forms entry error notes and feeds that didn't run.
 do_action('gds/monitoring/report', 'frends', $message, 'frends entry '.$id, true);
 ```
 
+A site changes what counts as critical for it with the
+`gds/monitoring/report/critical` filter, which gets the flag, the source and
+the message:
+
+```php
+add_filter('gds/monitoring/report/critical', function (bool $critical, string $source, string $message) {
+    return $critical && ! str_contains($message, 'Mailchimp');
+}, 10, 3);
+```
+
 wp-plm (the beCPG importer) uses both. gravityforms-altcha reports each
 rejection that turned a real visitor away (an expired proof, or one signed with
 a changed key), unthrottled.
