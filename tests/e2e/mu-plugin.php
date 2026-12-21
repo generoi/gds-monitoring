@@ -52,6 +52,22 @@ add_action('wp_footer', function (): void {
     }
 });
 
+// With ?gds_e2e_inline, a nonce policy and a button with the inline onclick
+// Gravity Forms prints, which the policy blocks when the test clicks it.
+add_action('send_headers', function (): void {
+    if (isset($_GET['gds_e2e_inline'])) {
+        header("Content-Security-Policy: script-src 'nonce-gdse2e' 'strict-dynamic'");
+    }
+});
+$gdsE2eNonce = fn (array $attributes): array => isset($_GET['gds_e2e_inline']) ? [...$attributes, 'nonce' => 'gdse2e'] : $attributes;
+add_filter('wp_script_attributes', $gdsE2eNonce);
+add_filter('wp_inline_script_attributes', $gdsE2eNonce);
+add_action('wp_footer', function (): void {
+    if (isset($_GET['gds_e2e_inline'])) {
+        echo "<button type='button' id='gds-e2e-inline' onclick='gform.submission.handleButtonClick(this);'>Send</button>";
+    }
+});
+
 add_action('gform_loaded', function (): void {
     GFForms::include_feed_addon_framework();
 

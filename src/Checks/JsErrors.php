@@ -25,6 +25,9 @@ use GeneroWP\Monitoring\Log;
  * A request to another origin that the site's Content Security Policy blocked
  * is reported as `report csp`, by directive and origin: a vendor's pixel or
  * endpoint added in GTM that the policy doesn't list fails silently otherwise.
+ * So does an inline event handler a plugin prints under a nonce policy, as
+ * Gravity Forms' buttons did: `script-src-attr blocked inline handler
+ * gform.submission.handleButtonClick`.
  *
  * The beacon is answered as this plugin loads, before other plugins and the
  * theme, so a broken script on a busy site costs little more than WordPress's
@@ -231,10 +234,11 @@ final class JsErrors implements Check, Scheduled
                 $directive = substr($error['directive'], 0, 40);
                 $blocked = substr($error['blocked'], 0, 120);
                 $reportOnly = ($error['reportOnly'] ?? false) === true;
-                if (! isset($seen[$key = $directive.'|'.$blocked.'|'.(int) $reportOnly])) {
+                $handler = is_string($error['handler'] ?? null) ? substr($error['handler'], 0, 120) : null;
+                if (! isset($seen[$key = $directive.'|'.$blocked.'|'.$handler.'|'.(int) $reportOnly])) {
                     $seen[$key] = true;
                     $cspCount++;
-                    $this->blocked($directive, $blocked, $reportOnly);
+                    $this->blocked($directive, $blocked, $reportOnly, $handler);
                 }
 
                 continue;
@@ -288,12 +292,29 @@ final class JsErrors implements Check, Scheduled
      * report-only policy's is logged as `csp-report-only`: nothing was blocked
      * yet, but it will be once the policy enforces.
      *
+     * An inline event handler the policy blocked (script-src-attr) counts by
+     * the function it calls, read from the element's attribute: a plugin
+     * printing `onclick='gform.submission.handleButtonClick(this);'` under a
+     * nonce policy. Only that dotted name, never the code around it; an
+     * extension's handler on its own elements stays under THRESHOLD visitors.
+     *
      * @param  string  $directive  the one that blocked it, as connect-src
-     * @param  string  $blocked  the blocked origin or scheme, as https://px.example or blob:
+     * @param  string  $blocked  the blocked origin or scheme, as https://px.example or blob:, or `inline`
+     * @param  string|null  $handler  for `inline`, the function the handler calls, as gform.submission.handleButtonClick
      */
-    public function blocked(string $directive, string $blocked, bool $reportOnly = false): void
+    public function blocked(string $directive, string $blocked, bool $reportOnly = false, ?string $handler = null): void
     {
         if (! in_array($directive, self::CSP_DIRECTIVES, true)) {
+            return;
+        }
+
+        if ($blocked === 'inline') {
+            if ($directive !== 'script-src-attr' || $handler === null || ! preg_match('/^[A-Za-z_$][\w$]{0,40}(?:\.[A-Za-z_$][\w$]{0,40}){0,5}$/', $handler)) {
+                return;
+            }
+
+            $this->count($reportOnly ? 'csp-report-only' : 'csp', $directive.' blocked inline handler '.$handler);
+
             return;
         }
 
@@ -538,9 +559,10 @@ final class JsErrors implements Check, Scheduled
      * in its stack, whose first URL is where it was thrown. A file that fails
      * to load fires its error on its element, without bubbling, so a listener
      * in the capture phase hears it. A request the CSP blocked counts by its
-     * directive and origin, a report-only policy's marked as such; inline code
-     * and eval aren't sent, nor what an extension's own script asked for (its
-     * file isn't http).
+     * directive and origin, a report-only policy's marked as such; a blocked
+     * inline event handler by the function it calls, read from the element
+     * (the event's target). Other inline code and eval aren't sent, nor what
+     * an extension's own script asked for (its file isn't http).
      *
      * The page view's errors (at most PER_PAGE JS errors and PER_PAGE CSP
      * blocks, each once) go in one beacon when the page is hidden or left. As
@@ -622,22 +644,38 @@ final class JsErrors implements Check, Scheduled
                     else if (el && el.tagName === 'LINK' && /stylesheet/i.test(el.rel)) add({$missing}, el.href, 0);
                     else if (el === window) add(event.message, event.filename, event.lineno);
                 }, true);
+                var inlineHandler = function (event) {
+                    var el = event.target, code = [event.sample || ''], i, m;
+                    if (!(el instanceof Element) || !el.isConnected) return null;
+                    for (i = 0; i < el.attributes.length; i++) {
+                        if (/^on/i.test(el.attributes[i].name)) code.push(el.attributes[i].value);
+                    }
+                    for (i = 0; i < code.length; i++) {
+                        if ((m = /^\s*(?:return\s+)?([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(/.exec(code[i]))) return m[1].slice(0, 120);
+                    }
+                    return null;
+                };
                 d.addEventListener('securitypolicyviolation', function (event) {
-                    var uri = event.blockedURI || '', dir = (event.effectiveDirective || '').toLowerCase(), reportOnly = event.disposition === 'report', m, blocked, key;
+                    var uri = event.blockedURI || '', dir = (event.effectiveDirective || '').toLowerCase(), reportOnly = event.disposition === 'report', m, blocked, handler = null, key;
                     if ((m = /^https?:\/\/[^\/?#]+/.exec(uri))) {
                         if (m[0] === origin || cspNoise.test(uri)) return;
                         blocked = m[0];
                     } else if ((m = /^(blob|data)(?::|$)/i.exec(uri)) && cspSchemeDirs.indexOf(dir) !== -1) {
                         blocked = m[1].toLowerCase() + ':';
+                    } else if (uri === 'inline' && dir === 'script-src-attr' && (handler = inlineHandler(event))) {
+                        blocked = 'inline';
                     } else {
                         return;
                     }
                     if (cspAllowed(event.originalPolicy, dir, uri) || !/^(https?:|$)/.test(event.sourceFile || '')) return;
-                    key = dir + '|' + blocked + '|' + reportOnly;
+                    key = dir + '|' + blocked + '|' + handler + '|' + reportOnly;
                     if (seen[key] || cspCount >= {$max}) return;
                     seen[key] = true;
                     cspCount++;
-                    queue.push(reportOnly ? { directive: dir, blocked: blocked, reportOnly: true } : { directive: dir, blocked: blocked });
+                    var entry = { directive: dir, blocked: blocked };
+                    if (handler) entry.handler = handler;
+                    if (reportOnly) entry.reportOnly = true;
+                    queue.push(entry);
                 });
                 window.addEventListener('unhandledrejection', function (event) {
                     var reason = event.reason, at = reason && reason.stack ? String(reason.stack).match(/(https?:\/\/[^\s()]+?):(\d+):\d+/) : null;

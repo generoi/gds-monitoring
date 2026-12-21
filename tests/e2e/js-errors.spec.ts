@@ -69,6 +69,24 @@ test('a request the CSP blocked is reported once; a report-only one apart', asyn
     ]);
 });
 
+test('an inline handler the CSP blocked is reported by the function it calls', async ({ page }) => {
+    await page.addInitScript(() => {
+        Object.defineProperty(navigator, 'webdriver', { get: () => false });
+    });
+    for (let i = 0; i < 6; i++) {
+        await page.goto(testPage('gds_e2e_inline'));
+        await page.waitForLoadState('load');
+        await page.click('#gds-e2e-inline');
+        const sent = page.waitForRequest((request) => request.url().includes('gds-monitoring-js-error'));
+        await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+        await sent;
+    }
+
+    await expect.poll(lines).toEqual([
+        'gds-monitoring: report csp blog 1: script-src-attr blocked inline handler gform.submission.handleButtonClick',
+    ]);
+});
+
 test('an older browser without Object.groupBy sends no beacons', async ({ page }) => {
     const url = throwingPage();
     let beacons = 0;

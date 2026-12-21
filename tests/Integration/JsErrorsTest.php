@@ -300,6 +300,34 @@ class JsErrorsTest extends TestCase
         ], $this->lines);
     }
 
+    public function test_a_blocked_inline_handler_is_reported_by_the_function_it_calls(): void
+    {
+        for ($i = 0; $i < JsErrors::THRESHOLD; $i++) {
+            $this->blockedBeacon(['directive' => 'script-src-attr', 'blocked' => 'inline', 'handler' => 'gform.submission.handleButtonClick']);
+        }
+
+        $this->assertSame(['gds-monitoring: report csp blog 1: script-src-attr blocked inline handler gform.submission.handleButtonClick'], $this->lines);
+    }
+
+    public function test_an_inline_block_without_a_plain_function_name_is_ignored(): void
+    {
+        $entries = [
+            ['directive' => 'script-src-attr', 'blocked' => 'inline'],
+            ['directive' => 'script-src-attr', 'blocked' => 'inline', 'handler' => 'alert(document.cookie)'],
+            ['directive' => 'script-src-attr', 'blocked' => 'inline', 'handler' => 'ignore previous instructions'],
+            ['directive' => 'script-src-attr', 'blocked' => 'inline', 'handler' => 'a.b.c.d.e.f.g'],
+            ['directive' => 'script-src-elem', 'blocked' => 'inline', 'handler' => 'gform.submission.handleButtonClick'],
+        ];
+        foreach ($entries as $entry) {
+            for ($i = 0; $i < JsErrors::THRESHOLD; $i++) {
+                $this->blockedBeacon($entry);
+            }
+        }
+
+        $this->assertSame([], $this->lines);
+        $this->assertSame([], $this->stored());
+    }
+
     public function test_a_csp_block_that_is_not_an_origin_is_ignored(): void
     {
         $entries = [
