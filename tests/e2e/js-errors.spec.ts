@@ -76,7 +76,13 @@ test('an inline handler the CSP blocked is reported by the function it calls', a
     for (let i = 0; i < 6; i++) {
         await page.goto(testPage('gds_e2e_inline'));
         await page.waitForLoadState('load');
+        // The violation is dispatched after the click, as a task of its own;
+        // the beacon's listener was added first, so it has run by then.
+        const violated = page.evaluate(() => new Promise((resolve) => {
+            document.addEventListener('securitypolicyviolation', resolve, { once: true });
+        }).then(() => true));
         await page.click('#gds-e2e-inline');
+        await violated;
         const sent = page.waitForRequest((request) => request.url().includes('gds-monitoring-js-error'));
         await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
         await sent;
