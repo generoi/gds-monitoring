@@ -17,6 +17,11 @@ use GeneroWP\Monitoring\Throttle;
  * A plugin's report is emitted once per source in 12 h by default, since one
  * run can report an error per item; a third argument names another throttle
  * key, or false emits every one.
+ *
+ * A fourth argument, true, marks it critical: a visitor's request may not
+ * have reached its recipient. It is sent at level `critical` and right away
+ * rather than in the next batch, and Genero Tools posts it to Chat on sites
+ * that opt in. Everything else is a warning, seen in the daily digest.
  */
 final class Reports implements Check
 {
@@ -26,15 +31,15 @@ final class Reports implements Check
 
     public function register(): void
     {
-        add_action(self::HOOK, [$this, 'report'], 10, 3);
+        add_action(self::HOOK, [$this, 'report'], 10, 4);
     }
 
     /**
      * From another plugin: its message is cleaned and masked like the rest.
      */
-    public function report(string $source, string $message, string|false $throttle = ''): void
+    public function report(string $source, string $message, string|false $throttle = '', bool $critical = false): void
     {
-        self::write($source, Log::clean($message), $throttle);
+        self::write($source, Log::clean($message), $throttle, critical: $critical);
     }
 
     /**
@@ -42,8 +47,9 @@ final class Reports implements Check
      *
      * @param  string|false  $throttle  a key to emit once per 12 h by, '' for the source, false for every time
      * @param  int  $now  the scheduled run's time; 0 for now
+     * @param  bool  $critical  a visitor's request may not have reached its recipient
      */
-    public static function write(string $source, string $message, string|false $throttle = '', int $now = 0): void
+    public static function write(string $source, string $message, string|false $throttle = '', int $now = 0, bool $critical = false): void
     {
         if (trim($message) === '') {
             return;
@@ -62,9 +68,10 @@ final class Reports implements Check
             signature: Event::signature($sigKey),
             kind: 'report',
             source: $source,
-            level: 'warning',
+            level: $critical ? 'critical' : 'warning',
             message: $message,
             now: $now,
+            urgent: $critical,
         ), $now);
     }
 }

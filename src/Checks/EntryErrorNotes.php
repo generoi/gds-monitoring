@@ -39,6 +39,6 @@ final class EntryErrorNotes implements Check
             is_array($entry) ? (int) $entry['form_id'] : 0,
             $entryId,
             Log::clean($note)
-        ), false);
+        ), false, critical: true);
     }
 }
