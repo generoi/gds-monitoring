@@ -93,7 +93,7 @@ final class FeedsNotRun implements Scheduled
                         (string) $feed['addon_slug'],
                         $missed,
                         $due
-                    ), 'feed-'.$feed['id'], $now);
+                    ), 'feed-'.$feed['id'], $now, critical: true);
                 }
             }
         }

@@ -3,6 +3,7 @@
 namespace GeneroWP\Monitoring\Tests\Support;
 
 use GeneroWP\Monitoring\Checks\FormSilence;
+use GeneroWP\Monitoring\Event;
 use GeneroWP\Monitoring\Throttle;
 use WP_UnitTestCase;
 
@@ -15,10 +16,19 @@ abstract class TestCase extends WP_UnitTestCase
     /** @var list<string> */
     protected array $lines = [];
 
+    /** @var list<Event> */
+    protected array $events = [];
+
     public function set_up(): void
     {
         parent::set_up();
         $this->lines = [];
+        $this->events = [];
+        add_filter('gds/monitoring/event', function (bool $send, Event $event): bool {
+            $this->events[] = $event;
+
+            return $send;
+        }, 10, 2);
         delete_option(Throttle::OPTION);
         delete_transient(FormSilence::PLACED);
         // Gravity Forms active on the site, as the hourly checks require. The

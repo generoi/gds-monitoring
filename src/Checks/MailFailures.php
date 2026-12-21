@@ -23,7 +23,7 @@ final class MailFailures implements Check
 
     public function failed(WP_Error $error): void
     {
-        Reports::write('wp_mail', 'failed: '.Log::clean($error->get_error_message()), false);
+        Reports::write('wp_mail', 'failed: '.Log::clean($error->get_error_message()), false, critical: true);
     }
 
     /**
@@ -42,6 +42,6 @@ final class MailFailures implements Check
             );
         }
 
-        Reports::write('wp_mail', 'failed: Postmark '.Log::clean($message), false);
+        Reports::write('wp_mail', 'failed: Postmark '.Log::clean($message), false, critical: true);
     }
 }

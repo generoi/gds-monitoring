@@ -12,6 +12,7 @@ class MailFailuresTest extends TestCase
         do_action('wp_mail_failed', new WP_Error('wp_mail_failed', 'SMTP Error: The following recipients failed: jane@example.com: Mailbox unavailable'));
 
         $this->assertSame(['gds-monitoring: report wp_mail blog 1: failed: SMTP Error: The following recipients failed: <email> Mailbox unavailable'], $this->lines);
+        $this->assertSame('critical', $this->events[0]->level);
     }
 
     public function test_a_postmark_api_refusal_is_logged(): void

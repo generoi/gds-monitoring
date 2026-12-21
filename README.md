@@ -155,7 +155,15 @@ do_action('gds/monitoring/completed', 'plm recipes', 26 * HOUR_IN_SECONDS);
 ```
 
 A third argument to `report` names another throttle key, or `false` logs every
-one.
+one. A fourth, `true`, marks the report critical: a visitor's request may not
+have reached its recipient. It is sent right away at level `critical`, and
+Genero Tools posts it to Chat on sites that opt in; every other report is a
+warning, seen in the daily digest. The built-in critical reports are failed
+mail sends, Gravity Forms entry error notes and feeds that didn't run.
+
+```php
+do_action('gds/monitoring/report', 'frends', $message, 'frends entry '.$id, true);
+```
 
 wp-plm (the beCPG importer) uses both. gravityforms-altcha reports each
 rejection that turned a real visitor away (an expired proof, or one signed with

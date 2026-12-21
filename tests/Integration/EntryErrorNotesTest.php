@@ -107,6 +107,7 @@ class EntryErrorNotesTest extends TestCase
         remove_filter('pre_wp_mail', '__return_false');
 
         $this->assertSame(["gds-monitoring: report gform blog 1: notification error form {$formId} entry {$entryId}: WordPress was unable to send the notification email."], $this->lines);
+        $this->assertSame('critical', end($this->events)->level);
     }
 
     /**
