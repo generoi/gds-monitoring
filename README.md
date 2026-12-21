@@ -157,9 +157,10 @@ do_action('gds/monitoring/completed', 'plm recipes', 26 * HOUR_IN_SECONDS);
 A third argument to `report` names another throttle key, or `false` logs every
 one. A fourth, `true`, marks the report critical: a visitor's request may not
 have reached its recipient. It is sent right away at level `critical`, and
-Genero Tools posts it to Chat on sites that opt in; every other report is a
-warning, seen in the daily digest. The built-in critical reports are failed
-mail sends, Gravity Forms entry error notes and feeds that didn't run.
+Genero Tools posts it to Chat; every other report is a warning, seen in the
+daily digest. The built-in critical reports are failed mail sends, Gravity
+Forms entry error notes, feeds that didn't run and spam entries that don't
+look like a bot's.
 
 ```php
 do_action('gds/monitoring/report', 'frends', $message, 'frends entry '.$id, true);

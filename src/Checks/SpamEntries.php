@@ -8,7 +8,8 @@ use GeneroWP\Monitoring\ScriptMarker;
 /**
  * Gravity Forms entries marked as spam, with the filter and its reason, so a
  * real person caught by a spam filter (a stale page failing state validation)
- * is seen and can be marked not spam. Reasons only bots give are skipped:
+ * is seen and can be marked not spam. No notification went out for it, so
+ * it is a critical report. Reasons only bots give are skipped:
  * hundreds a month on some sites. A missing input Gravity Forms' script adds
  * is a bot's only when our own script didn't run either (ScriptMarker), and
  * any entry posted to a URL that 404s is a bot's.
@@ -58,7 +59,7 @@ final class SpamEntries implements Check
             (int) $entry['id'],
             (string) ($spam['filter'] ?? 'unknown'),
             Log::clean($reason) ?: 'no reason recorded'
-        ), false);
+        ), false, critical: true);
     }
 
     /**

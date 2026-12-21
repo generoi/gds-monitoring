@@ -42,6 +42,7 @@ class SpamEntriesTest extends TestCase
             "/^gds-monitoring: report gform blog 1: spam form {$formId} entry \d+ \(Honeypot Spam Filter\): The form failed state validation before it was successfully submitted\. This typically indicates bot $/",
             $this->lines[0]
         );
+        $this->assertSame('critical', $this->events[0]->level);
     }
 
     public function test_spam_posted_to_a_url_that_404s_is_skipped(): void
