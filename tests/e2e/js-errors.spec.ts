@@ -72,17 +72,23 @@ test('a request the CSP blocked is reported once; a report-only one apart', asyn
 test('an inline handler the CSP blocked is reported by the function it calls', async ({ page }) => {
     await page.addInitScript(() => {
         Object.defineProperty(navigator, 'webdriver', { get: () => false });
+        const counted = window as unknown as { gdsE2eViolations: string[] };
+        counted.gdsE2eViolations = [];
+        document.addEventListener('securitypolicyviolation', (event) => {
+            counted.gdsE2eViolations.push(event.effectiveDirective);
+        });
     });
     for (let i = 0; i < 6; i++) {
-        await page.goto(testPage('gds_e2e_inline'));
+        const response = await page.goto(testPage('gds_e2e_inline'));
+        expect(response?.headers()['content-security-policy']).toContain("'nonce-gdse2e'");
         await page.waitForLoadState('load');
         // The violation is dispatched after the click, as a task of its own;
         // the beacon's listener was added first, so it has run by then.
-        const violated = page.evaluate(() => new Promise((resolve) => {
-            document.addEventListener('securitypolicyviolation', resolve, { once: true });
-        }).then(() => true));
         await page.click('#gds-e2e-inline');
-        await violated;
+        await expect.poll(
+            () => page.evaluate(() => (window as unknown as { gdsE2eViolations: string[] }).gdsE2eViolations),
+            { timeout: 5_000 },
+        ).toContain('script-src-attr');
         const sent = page.waitForRequest((request) => request.url().includes('gds-monitoring-js-error'));
         await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
         await sent;
