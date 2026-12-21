@@ -72,12 +72,19 @@ test('a request the CSP blocked is reported once; a report-only one apart', asyn
 test('an inline handler the CSP blocked is reported by the function it calls', async ({ page }) => {
     await page.addInitScript(() => {
         Object.defineProperty(navigator, 'webdriver', { get: () => false });
-        const counted = window as unknown as { gdsE2eViolations: string[] };
+        const counted = window as unknown as { gdsE2eViolations: string[]; gdsE2eBeacons: string[] };
         counted.gdsE2eViolations = [];
+        counted.gdsE2eBeacons = [];
         document.addEventListener('securitypolicyviolation', (event) => {
             counted.gdsE2eViolations.push(event.effectiveDirective);
         });
+        const send = navigator.sendBeacon.bind(navigator);
+        navigator.sendBeacon = (url, data) => {
+            if (data instanceof Blob) data.text().then((text) => counted.gdsE2eBeacons.push(text));
+            return send(url, data);
+        };
     });
+    const beacons: string[] = [];
     for (let i = 0; i < 6; i++) {
         const response = await page.goto(testPage('gds_e2e_inline'));
         expect(response?.headers()['content-security-policy']).toContain("'nonce-gdse2e'");
@@ -92,9 +99,15 @@ test('an inline handler the CSP blocked is reported by the function it calls', a
         const sent = page.waitForRequest((request) => request.url().includes('gds-monitoring-js-error'));
         await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
         await sent;
+        beacons.push(...await page.evaluate(async () => {
+            const counted = window as unknown as { gdsE2eBeacons: string[] };
+            await new Promise((resolve) => setTimeout(resolve, 50));
+
+            return counted.gdsE2eBeacons;
+        }));
     }
 
-    await expect.poll(lines).toEqual([
+    await expect.poll(lines, { message: `beacons sent: ${beacons.join(' ')}` }).toEqual([
         'gds-monitoring: report csp blog 1: script-src-attr blocked inline handler gform.submission.handleButtonClick',
     ]);
 });
