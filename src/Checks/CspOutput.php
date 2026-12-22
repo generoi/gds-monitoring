@@ -7,7 +7,7 @@ use GeneroWP\Monitoring\Log;
 
 /**
  * Scripts in the site's own HTML that its Content Security Policy blocks: a
- * plugin echoing a <script> without the policy's nonce. Compares the page
+ * plugin echoing a <script> without the policy's nonce, or an onclick. Compares the page
  * with the policy sent with it, as the page is rendered. An extension's or an
  * injected script is never in there, so one page is enough to report, unlike
  * the blocks browsers send (JsErrors).
@@ -17,6 +17,8 @@ use GeneroWP\Monitoring\Log;
  * memory when a buffer is open, and a download needn't get this far. It passes
  * the page on as it comes and keeps a copy. A theme adding its nonces in a
  * buffer has to open that on `wp` or later, or its scripts are reported.
+ *
+ * Every form submission is checked, other page views once a minute per site.
  *
  * Left out: pages rendered for people who edit the site, whose plugins print
  * more; <noscript> and <template>, which don't run; and a script file from a
@@ -29,6 +31,9 @@ final class CspOutput implements Check
 
     /** Scripts reported per 12 h and kind of policy at most, so names that vary can't fill the option. */
     public const MAX_REPORTED = 20;
+
+    /** Set while another page view was checked within the minute. */
+    public const CHECKED = 'gds_monitoring_csp_checked';
 
     /** Scripts named in one line. */
     private const NAMED = 3;
@@ -61,9 +66,27 @@ final class CspOutput implements Check
         }
 
         $this->started = true;
+        if (current_user_can('edit_posts') || ! self::due()) {
+            return;
+        }
+
         ob_start([$this, 'buffer'], self::CHUNK);
         // Right after WordPress flushes its buffers at 1.
         add_action('shutdown', [$this, 'finish'], 2);
+    }
+
+    /** Whether to check this request: always a form's, which only its sender sees. */
+    public static function due(): bool
+    {
+        if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+            return true;
+        }
+        if (get_transient(self::CHECKED)) {
+            return false;
+        }
+        set_transient(self::CHECKED, 1, MINUTE_IN_SECONDS);
+
+        return true;
     }
 
     public function startLate(mixed $template): mixed
@@ -95,7 +118,7 @@ final class CspOutput implements Check
     public function finish(): void
     {
         try {
-            if ($this->html !== '' && ! current_user_can('edit_posts')) {
+            if ($this->html !== '') {
                 $this->inspect($this->html, headers_list());
             }
         } catch (\Throwable) {
@@ -116,9 +139,9 @@ final class CspOutput implements Check
         $seen = [];
         foreach (['csp' => false, 'csp-report-only' => true] as $source => $reportOnly) {
             $blocked = [];
-            foreach (self::policies($headers) as [$isReportOnly, $sources]) {
+            foreach (self::policies($headers) as [$isReportOnly, $sources, $handlerSources]) {
                 if ($isReportOnly === $reportOnly) {
-                    $blocked += self::blocked($html, $sources);
+                    $blocked += self::blocked($html, $sources, $handlerSources);
                 }
             }
             // Blocked already: that a report-only policy would too says nothing more.
@@ -141,32 +164,35 @@ final class CspOutput implements Check
     }
 
     /**
-     * The scripts in the HTML that a policy's script sources block, each with
+     * The scripts and inline event handlers in the HTML that a policy's
+     * sources for them block, each with
      * whether it's printed before the doctype: echoed by a hook rather than
      * by the template.
      *
      * @param  list<string>  $sources
+     * @param  list<string>  $handlerSources
      * @return array<string,bool>
      */
-    public static function blocked(string $html, array $sources): array
+    public static function blocked(string $html, array $sources, array $handlerSources): array
     {
         $doctype = (int) stripos($html, '<!doctype');
 
-        return self::scan(substr($html, $doctype), $sources, false)
-            + ($doctype > 0 ? self::scan(substr($html, 0, $doctype), $sources, true) : []);
+        return self::scan(substr($html, $doctype), $sources, $handlerSources, false)
+            + ($doctype > 0 ? self::scan(substr($html, 0, $doctype), $sources, $handlerSources, true) : []);
     }
 
     /**
      * @param  list<string>  $sources
+     * @param  list<string>  $handlerSources
      * @return array<string,bool>
      */
-    private static function scan(string $html, array $sources, bool $early): array
+    private static function scan(string $html, array $sources, array $handlerSources, bool $early): array
     {
         $keywords = array_map('strtolower', $sources);
         $strictDynamic = in_array("'strict-dynamic'", $keywords, true);
-        // A nonce, a hash or 'strict-dynamic' makes browsers ignore 'unsafe-inline'.
-        $strict = $strictDynamic || preg_grep("/^'(?:nonce|sha(?:256|384|512))-/", $keywords);
-        if (! $strict && in_array("'unsafe-inline'", $keywords, true)) {
+        $checkScripts = ! self::allowsInline($sources);
+        $checkHandlers = ! self::allowsInline($handlerSources);
+        if (! $checkScripts && ! $checkHandlers) {
             return [];
         }
 
@@ -178,7 +204,18 @@ final class CspOutput implements Check
             if ($tag === 'NOSCRIPT' || $tag === 'TEMPLATE') {
                 $inert = max(0, $inert + ($tags->is_tag_closer() ? -1 : 1));
             }
-            if ($tag !== 'SCRIPT' || $inert > 0 || $tags->is_tag_closer()) {
+            if ($inert > 0 || $tags->is_tag_closer()) {
+                continue;
+            }
+            if ($checkHandlers) {
+                foreach ($tags->get_attribute_names_with_prefix('on') ?? [] as $attribute) {
+                    $code = $tags->get_attribute($attribute);
+                    if (is_string($code) && trim($code) !== '' && preg_match('/^on[a-z]+$/', $attribute) && ! (in_array("'unsafe-hashes'", array_map('strtolower', $handlerSources), true) && self::hashed($code, $handlerSources))) {
+                        $blocked[$attribute.' '.Log::clean(self::name($code), 60)] = $early;
+                    }
+                }
+            }
+            if ($tag !== 'SCRIPT' || ! $checkScripts) {
                 continue;
             }
 
@@ -216,11 +253,26 @@ final class CspOutput implements Check
     }
 
     /**
-     * The policies sent, each as whether it's report-only and what it lets
-     * scripts load from. One without a directive for scripts is left out.
+     * Whether any inline code runs: a nonce, a hash or 'strict-dynamic' makes
+     * browsers ignore 'unsafe-inline'.
+     *
+     * @param  list<string>  $sources
+     */
+    private static function allowsInline(array $sources): bool
+    {
+        $keywords = array_map('strtolower', $sources);
+
+        return in_array("'unsafe-inline'", $keywords, true)
+            && ! preg_grep("/^'(?:strict-dynamic'|nonce-|sha(?:256|384|512)-)/", $keywords);
+    }
+
+    /**
+     * The policies sent, each as whether it's report-only, what it lets
+     * scripts load from, and inline event handlers. One without a directive
+     * for either is left out.
      *
      * @param  list<string>  $headers
-     * @return list<array{bool,list<string>}>
+     * @return list<array{bool,list<string>,list<string>}>
      */
     private static function policies(array $headers): array
     {
@@ -236,13 +288,17 @@ final class CspOutput implements Check
                     // The first of a repeated directive counts.
                     $directives += $parts ? [strtolower($parts[0]) => array_slice($parts, 1)] : [];
                 }
-                $sources = $directives['script-src-elem'] ?? $directives['script-src'] ?? $directives['default-src'] ?? null;
-                if ($sources !== null) {
-                    // The keyword of a nonce or hash is in any case, its value isn't.
-                    $policies[] = [$match[1] !== '', array_map(
-                        fn (string $source): string => (string) preg_replace_callback("/^'(?:nonce|sha\d+)-/i", fn (array $m): string => strtolower($m[0]), $source),
-                        $sources
-                    )];
+                // The keyword of a nonce or hash is in any case, its value isn't.
+                $directives = array_map(fn (array $sources): array => array_map(
+                    fn (string $source): string => (string) preg_replace_callback("/^'(?:nonce|sha\d+)-/i", fn (array $m): string => strtolower($m[0]), $source),
+                    $sources
+                ), $directives);
+                $fallback = $directives['script-src'] ?? $directives['default-src'] ?? null;
+                $scripts = $directives['script-src-elem'] ?? $fallback;
+                $handlers = $directives['script-src-attr'] ?? $fallback;
+                if ($scripts !== null || $handlers !== null) {
+                    // No directive allows everything.
+                    $policies[] = [$match[1] !== '', $scripts ?? ["'unsafe-inline'"], $handlers ?? ["'unsafe-inline'"]];
                 }
             }
         }

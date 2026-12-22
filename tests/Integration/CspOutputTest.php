@@ -157,6 +157,9 @@ class CspOutputTest extends TestCase
 
         return [
             'nonce' => ['<script nonce="abc">a()</script>', self::NONCE],
+            'event handler allowed apart' => ['<a onclick="a()">x</a>', "Content-Security-Policy: script-src 'nonce-abc'; script-src-attr 'unsafe-inline'"],
+            'event handler by hash' => ['<a onclick="a()">x</a>', "Content-Security-Policy: script-src-attr 'unsafe-hashes' 'sha256-".base64_encode(hash('sha256', 'a()', true))."'"],
+            'event handlers not run' => ['<noscript><a onclick="a()">x</a></noscript><a onclick="">x</a><a on-click="a()">x</a>', self::NONCE],
             'nonce keyword in capitals' => ['<script nonce="abc">a()</script>', "Content-Security-Policy: script-src 'NONCE-abc'"],
             'nomodule' => ['<script nomodule>a()</script>', self::NONCE],
             'unsafe-inline without a nonce' => ['<script>a()</script>', "Content-Security-Policy: script-src 'self' 'unsafe-inline'"],
@@ -195,9 +198,22 @@ class CspOutputTest extends TestCase
             'file with a password' => ['<script src="https://user:pass@vendor.example/a.js"></script>', self::STRICT, 'https://vendor.example/a.js'],
             'after a comment' => ["<script>/* a */ // b\n fbq('init')</script>", self::NONCE, 'fbq()'],
             'nomodule on a module' => ['<script type="module" nomodule>fbq("init")</script>', self::NONCE, 'fbq()'],
+            'event handler' => ['<button onclick="gform.submission.handleButtonClick(this);">Send</button>', self::NONCE, 'onclick gform.submission.handleButtonClick()'],
+            'event handler holding a value' => ['<a onclick="track(&quot;Ada Lovelace(CEO)&quot;)">x</a>', self::NONCE, 'onclick track()'],
+            'event handler, hash without unsafe-hashes' => ['<a onclick="a()">x</a>', "Content-Security-Policy: script-src-attr 'sha256-".base64_encode(hash('sha256', 'a()', true))."'", 'onclick a()'],
             'after a noscript' => ['<noscript><img src="x"></noscript><script>fbq("init")</script>', self::NONCE, 'fbq()'],
             'unterminated string' => ["<script>x = 'secret.call(\n</script>", self::NONCE, 'x'],
         ];
+    }
+
+    public function test_page_views_are_checked_once_a_minute_and_submissions_always(): void
+    {
+        delete_transient(CspOutput::CHECKED);
+        $this->assertTrue(CspOutput::due());
+        $this->assertFalse(CspOutput::due());
+
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        $this->assertTrue(CspOutput::due());
     }
 
     public function test_no_buffer_is_opened_without_a_policy(): void

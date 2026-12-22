@@ -28,7 +28,7 @@ Each is a class in `src/Checks/`.
 | `FeedsNotRun` | Hourly: an active feed with no run recorded for entries 1–24 h old that meet its condition | `report gform blog 2: feed not run form 4 feed 1 (gravityformsmailchimp): 4 of 9 entries in the last 24 h` |
 | `FormSilence` | Hourly: an active form placed on the site, with 10+ entries in 90 days, quiet for 1.5× its longest gap in them, and at least a day | `report gform blog 2: silent form 4: no entry for 40 h, longest gap in 90 days 15 h` |
 | `JsErrors` | An error thrown in visitors' browsers by one of the site's own script files, a script or stylesheet of its own missing from the server, or a request to another origin (or `blob:`/`data:` resource) its CSP blocked, sent from 3 distinct client IPs within a day (see [below](#errors-in-visitors-browsers)). The first per error in 12 h | `report js blog 1: TypeError: Cannot read properties of null (reading 'click') at themes/gds/public/app.js:12` / `report csp blog 1: img-src blocked https://px.vendor.example` |
-| `CspOutput` | A page the site rendered holds a script its own CSP blocks: a plugin echoing a `<script>` without the policy's nonce (see [below](#scripts-the-sites-own-policy-blocks)). Each script once in 12 h | `report csp blog 1: own script blocked on POST post 12 form 4, before the doctype: window.parent, GF_Google_Analytics.send_unique_to_gtm()` |
+| `CspOutput` | A page the site rendered holds a script its own CSP blocks: a plugin echoing a `<script>` without the policy's nonce, or an `onclick` where the policy allows none (see [below](#scripts-the-sites-own-policy-blocks)). Each script once in 12 h | `report csp blog 1: own script blocked on POST post 12 form 4, before the doctype: window.parent, GF_Google_Analytics.send_unique_to_gtm()` |
 | `Reports` | Another plugin reports a problem only it can see (see below). The first per source in 12 h | `report plm blog 1: Failed to sync recipe: cURL error 28: …` |
 | `Jobs` | Hourly: a job another plugin said it completed (see below) has gone longer than the max age it gave. Watched only once it has completed on the site | `report job blog 1: overdue plm recipes: last completed 30 h ago` |
 | `Heartbeat` | Once a day, so a site that stopped logging can be told from a quiet one | `heartbeat` |
@@ -147,17 +147,20 @@ lasts past a deploy is reported again under the new name.
 
 A browser reports a blocked inline script without saying whose it is, and an
 extension's looks the same, so those aren't sent. `CspOutput` finds the site's
-own on the server instead: it keeps a copy of each page sent with a policy as
-it's rendered and, once it's sent, compares its scripts with the policy in the response's
-headers. One page is enough to report, a form's confirmation included, which
-only the visitor who sent it gets.
+own on the server instead: it keeps a copy of a page sent with a policy as it's
+rendered and, once it's sent, compares its scripts with the policy in the
+response's headers. Every form submission (any `POST`) is checked, other page
+views once a minute per site. One page is enough to report, a form's
+confirmation included, which only the visitor who sent it gets.
 
 With a nonce, a hash or `'strict-dynamic'` in the policy, browsers ignore its
-`'unsafe-inline'`, so every inline script needs a matching nonce or hash. A
-script file is checked only under `'strict-dynamic'`; otherwise the policy's
-hosts decide, and the browser's report names another origin's (not one of the
-site's own, blocked by a policy without `'self'`). A report-only policy's are
-reported as `report csp-report-only …`.
+`'unsafe-inline'`, so every inline script needs a matching nonce or hash.
+Inline event handlers (`onclick`) can't have a nonce, so such a policy blocks
+them all unless `script-src-attr` allows them. A script file is checked only
+under `'strict-dynamic'`; otherwise the policy's hosts decide, and the
+browser's report names another origin's (not one of the site's own, blocked by
+a policy without `'self'`). A report-only policy's are reported as
+`report csp-report-only …`.
 
 An inline script can hold what the visitor typed, so a line names it by its
 `id`, or else the first function it calls or name in it, never its strings,
@@ -173,7 +176,7 @@ after this check, which then reports scripts the browser runs.
 Not covered: a page served from cache (checked when it was rendered), the
 admin and login pages, pages rendered for someone who can edit posts, HTML
 returned by REST or `admin-ajax.php`, code a script such as GTM adds in the
-browser, inline event handlers (`onclick`), a policy in a `<meta>` tag, and pages past 2 MB.
+browser, a policy in a `<meta>` tag, and pages past 2 MB.
 
 ## Reporting from other plugins
 
