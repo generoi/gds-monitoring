@@ -61,12 +61,14 @@ class CspOutputTest extends TestCase
 
     public function test_a_form_add_ons_scripts_are_reported_once_without_what_was_typed(): void
     {
+        $post = self::factory()->post->create();
+        $this->go_to('/?p='.$post);
         $_SERVER['REQUEST_METHOD'] = 'POST';
         $_POST['gform_submit'] = '4';
         $html = $this->page('', self::ADD_ON);
 
         $this->assertSame(
-            ['gds-monitoring: report csp blog 1: own script blocked on POST /contact/ form 4, before the doctype: window.parent, GF_Google_Analytics.send_unique_to_gtm()'],
+            ["gds-monitoring: report csp blog 1: own script blocked on POST post {$post} form 4, before the doctype: window.parent, GF_Google_Analytics.send_unique_to_gtm()"],
             $this->inspect($html)
         );
         $this->assertSame([], $this->inspect($html));
@@ -77,9 +79,9 @@ class CspOutputTest extends TestCase
         $header = str_replace('Policy:', 'Policy-Report-Only:', self::NONCE);
         $html = $this->page('<script>gtag("event")</script>');
 
-        $this->assertSame(['gds-monitoring: report csp-report-only blog 1: own script blocked on /contact/: gtag()'], $this->inspect($html, [$header]));
+        $this->assertSame(['gds-monitoring: report csp-report-only blog 1: own script blocked on a listing: gtag()'], $this->inspect($html, [$header]));
         // Enforced since: reported anew, and not as report-only too.
-        $this->assertSame(['gds-monitoring: report csp blog 1: own script blocked on /contact/: gtag()'], $this->inspect($html, [self::NONCE, $header]));
+        $this->assertSame(['gds-monitoring: report csp blog 1: own script blocked on a listing: gtag()'], $this->inspect($html, [self::NONCE, $header]));
     }
 
     public function test_many_scripts_are_one_line_and_the_total_is_capped(): void
@@ -89,9 +91,53 @@ class CspOutputTest extends TestCase
             $scripts .= '<script id="s'.chr(97 + $i).'">1</script>';
         }
 
-        $this->assertSame(['gds-monitoring: report csp blog 1: own script blocked on /contact/: #sa, #sb, #sc and 17 more'], $this->inspect($this->page($scripts)));
-        $this->assertCount(CspOutput::MAX_REPORTED, get_option(CspOutput::OPTION));
-        $this->assertSame([], $this->inspect($this->page($scripts)));
+        $this->assertSame([
+            'gds-monitoring: report csp-report-only blog 1: more than 20 own scripts blocked in 12 h: the rest are not reported',
+            'gds-monitoring: report csp-report-only blog 1: own script blocked on a listing: #sa, #sb, #sc and 17 more',
+        ], $this->inspect($this->page($scripts), [str_replace('Policy:', 'Policy-Report-Only:', self::NONCE)]));
+        $this->assertSame([], $this->inspect($this->page($scripts), [str_replace('Policy:', 'Policy-Report-Only:', self::NONCE)]));
+        // The enforced policy has an allowance of its own.
+        $this->assertCount(1, $this->inspect($this->page('<script>fbq("init")</script>')));
+    }
+
+    public function test_an_id_that_varies_by_number_is_one_script(): void
+    {
+        $this->assertCount(1, $this->inspect($this->page('<script id="slider-12">1</script>')));
+        $this->assertSame([], $this->inspect($this->page('<script id="slider-13">1</script>')));
+    }
+
+    /**
+     * @dataProvider typed
+     */
+    public function test_what_a_visitor_typed_is_never_a_name(string $script, string $name = 'unnamed'): void
+    {
+        $this->assertSame(['gds-monitoring: report csp blog 1: own script blocked on a listing: '.$name], $this->inspect($this->page($script), [self::STRICT]));
+    }
+
+    /**
+     * @return array<string,list<string>>
+     */
+    public function typed(): array
+    {
+        return [
+            'double quote regex' => ['<script>var q=/"/g, entry={"name":"Ada Lovelace(CEO)"};track(entry)</script>', 'q'],
+            'single quote regex' => ["<script>var q=/'/g, entry={'name':'Ada Lovelace(CEO)'};track(entry)</script>", 'q'],
+            'character class regex' => ['<script>var q=/["\']/g, entry={"name":"Ada Lovelace(CEO)"};track(entry)</script>', 'q'],
+            'line break in a string' => ["<script>var n = \"Ada\nLovelace(CEO)\";</script>", 'n'],
+            'entities' => ['<script>var n = {&quot;name&quot;:&quot;Ada Lovelace(CEO)&quot;};</script>', 'n'],
+            'apostrophe' => ["<script>var n = 'Ada O'Hara(CEO)';</script>", 'n'],
+            'balanced apostrophes' => ["<script>var n = 'Ada O'Hara(CEO) 'x';</script>", 'n'],
+            'comment closed early' => ['<script>/* Ada */ Lovelace(CEO) */ track()</script>'],
+            'template literal' => ['<script>`Ada ${a} Lovelace(CEO)`</script>'],
+            'data: file' => ['<script src="data:text/javascript;base64,dCgiQWRhIik="></script>', 'data: script'],
+        ];
+    }
+
+    public function test_a_name_the_visitor_sent_is_not_used(): void
+    {
+        $_POST['input_3'] = ['1' => "Ada\nLovelace(CEO)"];
+
+        $this->assertSame(['gds-monitoring: report csp blog 1: own script blocked on a listing: track()'], $this->inspect($this->page("<script>// Ada\nLovelace(CEO)\ntrack()</script>")));
     }
 
     /**
@@ -111,6 +157,8 @@ class CspOutputTest extends TestCase
 
         return [
             'nonce' => ['<script nonce="abc">a()</script>', self::NONCE],
+            'nonce keyword in capitals' => ['<script nonce="abc">a()</script>', "Content-Security-Policy: script-src 'NONCE-abc'"],
+            'nomodule' => ['<script nomodule>a()</script>', self::NONCE],
             'unsafe-inline without a nonce' => ['<script>a()</script>', "Content-Security-Policy: script-src 'self' 'unsafe-inline'"],
             'no directive for scripts' => ['<script>a()</script>', "Content-Security-Policy: img-src 'self'"],
             'another header' => ['<script>a()</script>', 'X-Frame-Options: SAMEORIGIN'],
@@ -128,7 +176,7 @@ class CspOutputTest extends TestCase
      */
     public function test_a_script_the_policy_blocks_is_named(string $body, string $header, string $name): void
     {
-        $this->assertSame(['gds-monitoring: report csp blog 1: own script blocked on /contact/: '.$name], $this->inspect($this->page($body), [$header]));
+        $this->assertSame(['gds-monitoring: report csp blog 1: own script blocked on a listing: '.$name], $this->inspect($this->page($body), [$header]));
     }
 
     /**
@@ -143,9 +191,23 @@ class CspOutputTest extends TestCase
             'second policy' => ['<script>fbq("init")</script>', "Content-Security-Policy: script-src 'unsafe-inline', script-src 'self'", 'fbq()'],
             'file under strict-dynamic, without its query' => ['<script src="https://vendor.example/a.js?email=ada@example.org"></script>', self::STRICT, 'https://vendor.example/a.js'],
             'variable' => ['<script>var settings = {"a": "b"}</script>', self::NONCE, 'settings'],
+            'file by package and version' => ['<script src="https://unpkg.com/leaflet@1.9.4/a.js"></script>', self::STRICT, 'https://unpkg.com/leaflet @1.9.4/a.js'],
+            'file with a password' => ['<script src="https://user:pass@vendor.example/a.js"></script>', self::STRICT, 'https://vendor.example/a.js'],
+            'after a comment' => ["<script>/* a */ // b\n fbq('init')</script>", self::NONCE, 'fbq()'],
+            'nomodule on a module' => ['<script type="module" nomodule>fbq("init")</script>', self::NONCE, 'fbq()'],
             'after a noscript' => ['<noscript><img src="x"></noscript><script>fbq("init")</script>', self::NONCE, 'fbq()'],
             'unterminated string' => ["<script>x = 'secret.call(\n</script>", self::NONCE, 'x'],
         ];
+    }
+
+    public function test_no_buffer_is_opened_without_a_policy(): void
+    {
+        $level = ob_get_level();
+        $check = new CspOutput;
+        $check->start();
+
+        $this->assertSame('page.php', $check->startLate('page.php'));
+        $this->assertSame($level, ob_get_level());
     }
 
     public function test_the_buffer_passes_output_on_and_lets_it_be_discarded(): void

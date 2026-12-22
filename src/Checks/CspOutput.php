@@ -2,6 +2,7 @@
 
 namespace GeneroWP\Monitoring\Checks;
 
+use GeneroWP\Monitoring\Event;
 use GeneroWP\Monitoring\Log;
 
 /**
@@ -11,10 +12,11 @@ use GeneroWP\Monitoring\Log;
  * injected script is never in there, so one page is enough to report, unlike
  * the blocks browsers send (JsErrors).
  *
- * The buffer is opened as this plugin loads, around the theme's and other
- * plugins', since a theme may add its nonces in a buffer of its own. It passes
- * the page on as it comes and keeps a copy, only of HTML sent with a policy.
- * A page served from cache costs nothing.
+ * The buffer is opened first on `wp`, once the headers are sent, and only for
+ * HTML with a policy: not earlier, since PHP holds a whole readfile() in
+ * memory when a buffer is open, and a download needn't get this far. It passes
+ * the page on as it comes and keeps a copy. A theme adding its nonces in a
+ * buffer has to open that on `wp` or later, or its scripts are reported.
  *
  * Left out: pages rendered for people who edit the site, whose plugins print
  * more; <noscript> and <template>, which don't run; and a script file from a
@@ -25,7 +27,7 @@ final class CspOutput implements Check
     /** When each script was reported, by hash. Kept per site. */
     public const OPTION = 'gds_monitoring_csp_output';
 
-    /** Scripts reported per 12 h at most, so names that vary can't fill the option. */
+    /** Scripts reported per 12 h and kind of policy at most, so names that vary can't fill the option. */
     public const MAX_REPORTED = 20;
 
     /** Scripts named in one line. */
@@ -37,21 +39,38 @@ final class CspOutput implements Check
     private const MAX_BYTES = 2 * MB_IN_BYTES;
 
     /** The type attributes a browser runs, or holds to the policy as if it did. */
-    private const TYPES = '#^(?:|module|importmap|speculationrules|(?:text|application)/(?:x-)?(?:java|ecma)script)$#';
+    private const TYPES = '#^(?:|module|importmap|speculationrules|(?:text|application)/(?:x-)?(?:java|ecma)script|text/(?:jscript|livescript|javascript1\.[0-5]))$#';
 
     private string $html = '';
+
+    private bool $started = false;
 
     private ?bool $keep = null;
 
     public function register(): void
     {
-        if (is_admin() || wp_doing_ajax() || wp_doing_cron() || in_array(PHP_SAPI, ['cli', 'phpdbg'], true)) {
+        add_action('wp', [$this, 'start'], PHP_INT_MIN);
+        // Again for a theme that sends its policy on `template_redirect`.
+        add_filter('template_include', [$this, 'startLate'], PHP_INT_MIN);
+    }
+
+    public function start(): void
+    {
+        if ($this->started || is_admin() || ! self::isHtml(headers_list()) || self::policies(headers_list()) === []) {
             return;
         }
 
+        $this->started = true;
         ob_start([$this, 'buffer'], self::CHUNK);
         // Right after WordPress flushes its buffers at 1.
         add_action('shutdown', [$this, 'finish'], 2);
+    }
+
+    public function startLate(mixed $template): mixed
+    {
+        $this->start();
+
+        return $template;
     }
 
     /**
@@ -64,7 +83,8 @@ final class CspOutput implements Check
             return $chunk;
         }
 
-        $this->keep ??= self::isHtml(headers_list()) && self::policies(headers_list()) !== [];
+        // A download sent by a template has set its own type by now.
+        $this->keep ??= self::isHtml(headers_list());
         if ($this->keep && strlen($this->html) < self::MAX_BYTES) {
             $this->html .= $chunk;
         }
@@ -114,7 +134,7 @@ final class CspOutput implements Check
             if (count($new) > self::NAMED) {
                 $names .= sprintf(' and %d more', count($new) - self::NAMED);
             }
-            $early = in_array(true, array_intersect_key($blocked, array_flip($new)), true);
+            $early = ! in_array(false, array_intersect_key($blocked, array_flip($new)), true);
 
             Reports::write($source, sprintf('own script blocked on %s%s: %s', self::request(), $early ? ', before the doctype' : '', $names), false);
         }
@@ -164,7 +184,7 @@ final class CspOutput implements Check
 
             $type = $tags->get_attribute('type');
             $type = is_string($type) ? strtolower(trim($type)) : '';
-            if (! preg_match(self::TYPES, $type) || $tags->get_attribute('nomodule') !== null) {
+            if (! preg_match(self::TYPES, $type) || ($tags->get_attribute('nomodule') !== null && $type !== 'module')) {
                 continue;
             }
 
@@ -218,7 +238,11 @@ final class CspOutput implements Check
                 }
                 $sources = $directives['script-src-elem'] ?? $directives['script-src'] ?? $directives['default-src'] ?? null;
                 if ($sources !== null) {
-                    $policies[] = [$match[1] !== '', $sources];
+                    // The keyword of a nonce or hash is in any case, its value isn't.
+                    $policies[] = [$match[1] !== '', array_map(
+                        fn (string $source): string => (string) preg_replace_callback("/^'(?:nonce|sha\d+)-/i", fn (array $m): string => strtolower($m[0]), $source),
+                        $sources
+                    )];
                 }
             }
         }
@@ -264,49 +288,82 @@ final class CspOutput implements Check
         return $hashes && array_diff(array_map(fn (string $hash): string => "'{$hash}'", $hashes), $sources) === [];
     }
 
-    /** A script file by host and path: its query could carry anything. */
+    /**
+     * A script file by host and path: its query could carry anything, and a
+     * data: URL is the code itself.
+     */
     private static function file(string $src): string
     {
-        return Log::clean((string) preg_replace('/[?#].*$/s', '', $src), 80);
+        if (preg_match('/^\s*(data|blob):/i', $src, $match)) {
+            return strtolower($match[1]).': script';
+        }
+
+        // Log::clean() takes a CDN's package@version for an email address.
+        return Log::clean(str_replace('@', ' @', (string) preg_replace(['/[?#].*$/s', '~//[^/]*@~'], ['', '//'], $src)), 80);
     }
 
     /**
      * An inline script by the first function it calls, or else the first name
      * in it. The code can hold what a visitor typed (the Gravity Forms Google
-     * Analytics add-on's holds the entry's values), so strings and comments
-     * are taken out first, and only names are used.
+     * Analytics add-on's holds the entry's values), so only names outside
+     * strings and comments are used. Where those can't be told apart for sure
+     * without parsing JavaScript (a regex, a value breaking out of its
+     * quotes), only what comes before the first of them is. A name that is in
+     * the request is never used.
      */
     private static function name(string $code): string
     {
-        $code = (string) preg_replace(
-            '~/\*.*?(?:\*/|\z)|//[^\n]*|"(?:\\\\.|[^"\\\\\n])*+(?:"|\n|\z)|\'(?:\\\\.|[^\'\\\\\n])*+(?:\'|\n|\z)|`(?:\\\\.|[^`\\\\])*+(?:`|\z)~s',
-            "''",
+        $stripped = (string) preg_replace_callback(
+            '~/\*.*?\*/|//[^\n]*|"(?:\\\\.|[^"\\\\\n])*+"|\'(?:\\\\.|[^\'\\\\\n])*+\'|`(?:\\\\.|[^`\\\\$])*+`~s',
+            fn (array $match): string => $match[0][0] === '/' ? ' ' : "\0",
             $code
         );
+        $unsure = $stripped === ''
+            || preg_match('~["\'`/]|&(?:#|\w+;)~', $stripped)
+            || preg_match('/\0\s*(?!(?:in|of|instanceof)\b)[\w$]/', $stripped)
+            || preg_match('/(?<![\w$])(?!(?:return|case|typeof|in|of|else|throw|import|from)\b)[\w$]+\s*\0/', $stripped);
+        if ($unsure) {
+            $stripped = substr($code, 0, strcspn($code, '"\'`/&'));
+        }
+
         $name = '[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*';
-        preg_match_all('/(?<![\w$.])(?:(?:window|self|parent|top)\.)*('.$name.')\s*\(/', $code, $calls);
+        preg_match_all('/(?<![\w$.])(?:(?:window|self|parent|top)\.)*('.$name.')\s*\(/', $stripped, $calls);
         foreach ($calls[1] as $call) {
-            if (! preg_match('/^(?:if|for|while|switch|catch|function|return|typeof|async|await|new|super|import|setTimeout|requestAnimationFrame)$|^(?:document|console|JSON|Object|Array|Math)\.|(?:^|\.)addEventListener$/', $call)) {
+            if (! preg_match('/^(?:if|for|while|switch|catch|function|return|typeof|async|await|new|super|import|setTimeout|requestAnimationFrame)$|^(?:document|console|JSON|Object|Array|Math)\.|(?:^|\.)addEventListener$/', $call) && ! self::submitted($call)) {
                 return $call.'()';
             }
         }
 
-        return preg_match('/(?<![\w$.])(?:(?:var|let|const)\s+)?('.$name.')\s*(?:=|\[)/', $code, $first) ? $first[1] : 'unnamed';
+        return preg_match('/(?<![\w$.])(?:(?:var|let|const)\s+)?('.$name.')\s*(?:=|\[)/', $stripped, $first) && ! self::submitted($first[1]) ? $first[1] : 'unnamed';
     }
 
-    /** As "POST /contact/ form 4". */
+    /** Whether the visitor sent this, in a form or a link. */
+    private static function submitted(string $name): bool
+    {
+        $found = false;
+        $sent = [$_GET, $_POST]; // phpcs:ignore WordPress.Security.NonceVerification
+        array_walk_recursive($sent, function (mixed $value) use ($name, &$found): void {
+            $found = $found || (is_string($value) && stripos($value, $name) !== false);
+        });
+
+        return $found;
+    }
+
+    /**
+     * As "POST post 12 form 4". Not the path: a search or an unsubscribe link
+     * holds what the visitor typed, or a token.
+     */
     private static function request(): string
     {
         $method = ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' ? 'POST ' : '';
-        $path = explode('?', is_string($_SERVER['REQUEST_URI'] ?? null) ? $_SERVER['REQUEST_URI'] : '/', 2)[0];
         $form = $_POST['gform_submit'] ?? null; // phpcs:ignore WordPress.Security.NonceVerification
 
-        return $method.Log::clean($path, 60).(is_numeric($form) ? ' form '.(int) $form : '');
+        return $method.(is_singular() ? 'post '.get_queried_object_id() : 'a listing').(is_numeric($form) ? ' form '.(int) $form : '');
     }
 
     /**
      * Those of the scripts not reported in the last 12 h, now marked as
-     * reported.
+     * reported. Names that differ only in numbers or hashes are one script.
      *
      * @param  list<string>  $names
      * @return list<string>
@@ -318,18 +375,31 @@ final class CspOutput implements Check
         }
 
         $now = time();
-        $reported = get_option(self::OPTION, []);
-        $reported = array_filter(is_array($reported) ? $reported : [], fn ($at): bool => $now - (int) $at < Reports::THROTTLE);
+        $option = get_option(self::OPTION, []);
+        $option = is_array($option) ? $option : [];
+        $reported = array_filter((array) ($option[$source] ?? []), fn ($at): bool => $now - (int) $at < Reports::THROTTLE);
         $new = [];
+        $full = false;
         foreach ($names as $name) {
-            $key = md5($source.'|'.$name);
-            if (! isset($reported[$key]) && count($reported) < self::MAX_REPORTED) {
-                $reported[$key] = $now;
-                $new[] = $name;
+            $key = Event::signature($name);
+            if (isset($reported[$key])) {
+                continue;
             }
+            if (count($reported) >= self::MAX_REPORTED) {
+                $full = true;
+                break;
+            }
+            $reported[$key] = $now;
+            $new[] = $name;
         }
-        if ($new !== []) {
-            update_option(self::OPTION, $reported, false);
+        // One past the limit: said once.
+        $full = $full && ! isset($reported['full']);
+        if ($full) {
+            $reported['full'] = $now;
+            Reports::write($source, sprintf('more than %d own scripts blocked in 12 h: the rest are not reported', self::MAX_REPORTED), false);
+        }
+        if ($new !== [] || $full) {
+            update_option(self::OPTION, [$source => $reported] + $option, false);
         }
 
         return $new;

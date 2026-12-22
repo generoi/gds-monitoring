@@ -72,6 +72,20 @@ add_action('wp', function (): void {
     }
 }, 10);
 
+// With ?gds_e2e_download, a file larger than the memory limit, sent as a plugin
+// that doesn't clear the output buffers does.
+add_action('plugins_loaded', function (): void {
+    if (! isset($_GET['gds_e2e_download'])) {
+        return;
+    }
+    ini_set('memory_limit', '64M');
+    $file = tmpfile();
+    ftruncate($file, 80 * MB_IN_BYTES);
+    header('Content-Type: application/octet-stream');
+    fpassthru($file);
+    exit;
+});
+
 add_action('gform_loaded', function (): void {
     GFForms::include_feed_addon_framework();
 

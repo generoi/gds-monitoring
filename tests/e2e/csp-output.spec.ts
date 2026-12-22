@@ -28,7 +28,15 @@ for (const method of ['postback', 'iframe']) {
 
         expect(blocked).toHaveLength(1);
         await expect.poll(() => lines().filter((line) => line.includes('report csp'))).toEqual([
-            expect.stringMatching(new RegExp(`^gds-monitoring: report csp blog 1: own script blocked on POST /\\S* form ${site.form}, before the doctype: GDS_E2E\\.track\\(\\)$`)),
+            expect.stringMatching(new RegExp(`^gds-monitoring: report csp blog 1: own script blocked on POST post \\d+ form ${site.form}, before the doctype: GDS_E2E\\.track\\(\\)$`)),
         ]);
     });
 }
+
+/** PHP would hold the whole file in memory if a buffer were open. */
+test('a download larger than the memory limit is sent whole', async ({ page }) => {
+    setup('csp');
+    const response = await page.request.get('/?gds_e2e_download');
+
+    expect((await response.body()).length).toBe(80 * 1024 * 1024);
+});
