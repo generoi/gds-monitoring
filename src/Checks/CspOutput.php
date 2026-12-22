@@ -1,0 +1,337 @@
+<?php
+
+namespace GeneroWP\Monitoring\Checks;
+
+use GeneroWP\Monitoring\Log;
+
+/**
+ * Scripts in the site's own HTML that its Content Security Policy blocks: a
+ * plugin echoing a <script> without the policy's nonce. Compares the page
+ * with the policy sent with it, as the page is rendered. An extension's or an
+ * injected script is never in there, so one page is enough to report, unlike
+ * the blocks browsers send (JsErrors).
+ *
+ * The buffer is opened as this plugin loads, around the theme's and other
+ * plugins', since a theme may add its nonces in a buffer of its own. It passes
+ * the page on as it comes and keeps a copy, only of HTML sent with a policy.
+ * A page served from cache costs nothing.
+ *
+ * Left out: pages rendered for people who edit the site, whose plugins print
+ * more; <noscript> and <template>, which don't run; and a script file from a
+ * host the policy doesn't list, which the browser's report names.
+ */
+final class CspOutput implements Check
+{
+    /** When each script was reported, by hash. Kept per site. */
+    public const OPTION = 'gds_monitoring_csp_output';
+
+    /** Scripts reported per 12 h at most, so names that vary can't fill the option. */
+    public const MAX_REPORTED = 20;
+
+    /** Scripts named in one line. */
+    private const NAMED = 3;
+
+    /** As PHP's usual output_buffering, so the page is sent as early as without this. */
+    private const CHUNK = 4096;
+
+    private const MAX_BYTES = 2 * MB_IN_BYTES;
+
+    /** The type attributes a browser runs, or holds to the policy as if it did. */
+    private const TYPES = '#^(?:|module|importmap|speculationrules|(?:text|application)/(?:x-)?(?:java|ecma)script)$#';
+
+    private string $html = '';
+
+    private ?bool $keep = null;
+
+    public function register(): void
+    {
+        if (is_admin() || wp_doing_ajax() || wp_doing_cron() || in_array(PHP_SAPI, ['cli', 'phpdbg'], true)) {
+            return;
+        }
+
+        ob_start([$this, 'buffer'], self::CHUNK);
+        // Right after WordPress flushes its buffers at 1.
+        add_action('shutdown', [$this, 'finish'], 2);
+    }
+
+    /**
+     * Passes the output on untouched. What another plugin discards (a file
+     * download clearing the buffers) was never sent, so it isn't kept.
+     */
+    public function buffer(string $chunk, int $phase): string
+    {
+        if ($chunk === '' || $phase & PHP_OUTPUT_HANDLER_CLEAN) {
+            return $chunk;
+        }
+
+        $this->keep ??= self::isHtml(headers_list()) && self::policies(headers_list()) !== [];
+        if ($this->keep && strlen($this->html) < self::MAX_BYTES) {
+            $this->html .= $chunk;
+        }
+
+        return $chunk;
+    }
+
+    public function finish(): void
+    {
+        try {
+            if ($this->html !== '' && ! current_user_can('edit_posts')) {
+                $this->inspect($this->html, headers_list());
+            }
+        } catch (\Throwable) {
+            // Never let monitoring break a visitor's request.
+        } finally {
+            $this->html = '';
+        }
+    }
+
+    /**
+     * Reports what the policies in $headers block in $html, in one line per
+     * page and kind of policy.
+     *
+     * @param  list<string>  $headers  as headers_list() gives them
+     */
+    public function inspect(string $html, array $headers): void
+    {
+        $seen = [];
+        foreach (['csp' => false, 'csp-report-only' => true] as $source => $reportOnly) {
+            $blocked = [];
+            foreach (self::policies($headers) as [$isReportOnly, $sources]) {
+                if ($isReportOnly === $reportOnly) {
+                    $blocked += self::blocked($html, $sources);
+                }
+            }
+            // Blocked already: that a report-only policy would too says nothing more.
+            $blocked = array_diff_key($blocked, $seen);
+            $seen += $blocked;
+
+            $new = $this->unreported($source, array_keys($blocked));
+            if ($new === []) {
+                continue;
+            }
+
+            $names = implode(', ', array_slice($new, 0, self::NAMED));
+            if (count($new) > self::NAMED) {
+                $names .= sprintf(' and %d more', count($new) - self::NAMED);
+            }
+            $early = in_array(true, array_intersect_key($blocked, array_flip($new)), true);
+
+            Reports::write($source, sprintf('own script blocked on %s%s: %s', self::request(), $early ? ', before the doctype' : '', $names), false);
+        }
+    }
+
+    /**
+     * The scripts in the HTML that a policy's script sources block, each with
+     * whether it's printed before the doctype: echoed by a hook rather than
+     * by the template.
+     *
+     * @param  list<string>  $sources
+     * @return array<string,bool>
+     */
+    public static function blocked(string $html, array $sources): array
+    {
+        $doctype = (int) stripos($html, '<!doctype');
+
+        return self::scan(substr($html, $doctype), $sources, false)
+            + ($doctype > 0 ? self::scan(substr($html, 0, $doctype), $sources, true) : []);
+    }
+
+    /**
+     * @param  list<string>  $sources
+     * @return array<string,bool>
+     */
+    private static function scan(string $html, array $sources, bool $early): array
+    {
+        $keywords = array_map('strtolower', $sources);
+        $strictDynamic = in_array("'strict-dynamic'", $keywords, true);
+        // A nonce, a hash or 'strict-dynamic' makes browsers ignore 'unsafe-inline'.
+        $strict = $strictDynamic || preg_grep("/^'(?:nonce|sha(?:256|384|512))-/", $keywords);
+        if (! $strict && in_array("'unsafe-inline'", $keywords, true)) {
+            return [];
+        }
+
+        $blocked = [];
+        $inert = 0;
+        $tags = new \WP_HTML_Tag_Processor($html);
+        while ($tags->next_tag(['tag_closers' => 'visit'])) {
+            $tag = $tags->get_tag();
+            if ($tag === 'NOSCRIPT' || $tag === 'TEMPLATE') {
+                $inert = max(0, $inert + ($tags->is_tag_closer() ? -1 : 1));
+            }
+            if ($tag !== 'SCRIPT' || $inert > 0 || $tags->is_tag_closer()) {
+                continue;
+            }
+
+            $type = $tags->get_attribute('type');
+            $type = is_string($type) ? strtolower(trim($type)) : '';
+            if (! preg_match(self::TYPES, $type) || $tags->get_attribute('nomodule') !== null) {
+                continue;
+            }
+
+            $nonce = $tags->get_attribute('nonce');
+            if (is_string($nonce) && $nonce !== '' && in_array("'nonce-{$nonce}'", $sources, true)) {
+                continue;
+            }
+
+            $src = $tags->get_attribute('src');
+            if ($src !== null) {
+                // Without 'strict-dynamic' the policy's hosts decide.
+                if ($strictDynamic && is_string($src) && $src !== '' && ! self::hasIntegrity($tags->get_attribute('integrity'), $sources)) {
+                    $blocked[self::file($src)] = $early;
+                }
+
+                continue;
+            }
+
+            $code = str_replace(["\r\n", "\r"], "\n", $tags->get_modifiable_text());
+            if (trim($code) === '' || self::hashed($code, $sources) || ($type === 'speculationrules' && in_array("'inline-speculation-rules'", $keywords, true))) {
+                continue;
+            }
+
+            $id = $tags->get_attribute('id');
+            $blocked[Log::clean(is_string($id) && $id !== '' ? '#'.$id : self::name($code), 60)] = $early;
+        }
+
+        return $blocked;
+    }
+
+    /**
+     * The policies sent, each as whether it's report-only and what it lets
+     * scripts load from. One without a directive for scripts is left out.
+     *
+     * @param  list<string>  $headers
+     * @return list<array{bool,list<string>}>
+     */
+    private static function policies(array $headers): array
+    {
+        $policies = [];
+        foreach ($headers as $header) {
+            if (! preg_match('/^content-security-policy(-report-only)?:(.*)$/is', $header, $match)) {
+                continue;
+            }
+            foreach (explode(',', $match[2]) as $policy) {
+                $directives = [];
+                foreach (explode(';', $policy) as $directive) {
+                    $parts = preg_split('/\s+/', $directive, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+                    // The first of a repeated directive counts.
+                    $directives += $parts ? [strtolower($parts[0]) => array_slice($parts, 1)] : [];
+                }
+                $sources = $directives['script-src-elem'] ?? $directives['script-src'] ?? $directives['default-src'] ?? null;
+                if ($sources !== null) {
+                    $policies[] = [$match[1] !== '', $sources];
+                }
+            }
+        }
+
+        return $policies;
+    }
+
+    /**
+     * @param  list<string>  $headers
+     */
+    private static function isHtml(array $headers): bool
+    {
+        $type = preg_grep('/^content-type:/i', $headers) ?: [];
+
+        return $type === [] || stripos((string) end($type), 'text/html') !== false;
+    }
+
+    /**
+     * @param  list<string>  $sources
+     */
+    private static function hashed(string $code, array $sources): bool
+    {
+        foreach (['sha256', 'sha384', 'sha512'] as $algorithm) {
+            $hash = base64_encode(hash($algorithm, $code, true));
+            if (in_array("'{$algorithm}-{$hash}'", $sources, true) || in_array("'{$algorithm}-".strtr($hash, '+/', '-_')."'", $sources, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether every hash of a script file's integrity attribute is in the
+     * policy, which lets the file run without a nonce.
+     *
+     * @param  list<string>  $sources
+     */
+    private static function hasIntegrity(string|bool|null $integrity, array $sources): bool
+    {
+        $hashes = is_string($integrity) ? preg_split('/\s+/', $integrity, -1, PREG_SPLIT_NO_EMPTY) : [];
+
+        return $hashes && array_diff(array_map(fn (string $hash): string => "'{$hash}'", $hashes), $sources) === [];
+    }
+
+    /** A script file by host and path: its query could carry anything. */
+    private static function file(string $src): string
+    {
+        return Log::clean((string) preg_replace('/[?#].*$/s', '', $src), 80);
+    }
+
+    /**
+     * An inline script by the first function it calls, or else the first name
+     * in it. The code can hold what a visitor typed (the Gravity Forms Google
+     * Analytics add-on's holds the entry's values), so strings and comments
+     * are taken out first, and only names are used.
+     */
+    private static function name(string $code): string
+    {
+        $code = (string) preg_replace(
+            '~/\*.*?(?:\*/|\z)|//[^\n]*|"(?:\\\\.|[^"\\\\\n])*+(?:"|\n|\z)|\'(?:\\\\.|[^\'\\\\\n])*+(?:\'|\n|\z)|`(?:\\\\.|[^`\\\\])*+(?:`|\z)~s',
+            "''",
+            $code
+        );
+        $name = '[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*';
+        preg_match_all('/(?<![\w$.])(?:(?:window|self|parent|top)\.)*('.$name.')\s*\(/', $code, $calls);
+        foreach ($calls[1] as $call) {
+            if (! preg_match('/^(?:if|for|while|switch|catch|function|return|typeof|async|await|new|super|import|setTimeout|requestAnimationFrame)$|^(?:document|console|JSON|Object|Array|Math)\.|(?:^|\.)addEventListener$/', $call)) {
+                return $call.'()';
+            }
+        }
+
+        return preg_match('/(?<![\w$.])(?:(?:var|let|const)\s+)?('.$name.')\s*(?:=|\[)/', $code, $first) ? $first[1] : 'unnamed';
+    }
+
+    /** As "POST /contact/ form 4". */
+    private static function request(): string
+    {
+        $method = ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' ? 'POST ' : '';
+        $path = explode('?', is_string($_SERVER['REQUEST_URI'] ?? null) ? $_SERVER['REQUEST_URI'] : '/', 2)[0];
+        $form = $_POST['gform_submit'] ?? null; // phpcs:ignore WordPress.Security.NonceVerification
+
+        return $method.Log::clean($path, 60).(is_numeric($form) ? ' form '.(int) $form : '');
+    }
+
+    /**
+     * Those of the scripts not reported in the last 12 h, now marked as
+     * reported.
+     *
+     * @param  list<string>  $names
+     * @return list<string>
+     */
+    private function unreported(string $source, array $names): array
+    {
+        if ($names === []) {
+            return [];
+        }
+
+        $now = time();
+        $reported = get_option(self::OPTION, []);
+        $reported = array_filter(is_array($reported) ? $reported : [], fn ($at): bool => $now - (int) $at < Reports::THROTTLE);
+        $new = [];
+        foreach ($names as $name) {
+            $key = md5($source.'|'.$name);
+            if (! isset($reported[$key]) && count($reported) < self::MAX_REPORTED) {
+                $reported[$key] = $now;
+                $new[] = $name;
+            }
+        }
+        if ($new !== []) {
+            update_option(self::OPTION, $reported, false);
+        }
+
+        return $new;
+    }
+}

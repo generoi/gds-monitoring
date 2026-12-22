@@ -52,6 +52,26 @@ add_action('wp_footer', function (): void {
     }
 });
 
+// With setup.php's "csp", a site whose theme adds its policy's nonce to
+// WordPress's inline scripts and, in a buffer opened on `wp`, to the rest, and an add-on that echoes a script of its
+// own just before that, as Gravity Forms' Google Analytics add-on does.
+add_action('send_headers', function (): void {
+    if (get_option('gds_monitoring_e2e_csp')) {
+        header("Content-Security-Policy: script-src 'self' 'nonce-e2e'; script-src-attr 'unsafe-inline'; worker-src blob:");
+    }
+});
+add_filter('wp_inline_script_attributes', fn (array $attributes): array => get_option('gds_monitoring_e2e_csp') ? $attributes + ['nonce' => 'e2e'] : $attributes);
+add_action('wp', function (): void {
+    if (get_option('gds_monitoring_e2e_csp') && isset($_POST['gform_submit'])) {
+        echo '<script>window.parent.GDS_E2E.track("'.esc_js(wp_unslash($_POST['input_1'] ?? '')).'");</script>';
+    }
+}, 9);
+add_action('wp', function (): void {
+    if (get_option('gds_monitoring_e2e_csp')) {
+        ob_start(fn (string $html): string => (string) preg_replace('/<script(?=[\s>])(?![^>]*\snonce=)/', '<script nonce="e2e"', $html));
+    }
+}, 10);
+
 add_action('gform_loaded', function (): void {
     GFForms::include_feed_addon_framework();
 
