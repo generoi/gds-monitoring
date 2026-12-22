@@ -233,7 +233,9 @@ GDS_MONITORING_WRITE_LOG="true"
   OOMs and emits only relative `file:line`, masked messages (`Log::clean()`),
   and up to 8 argument-free trace frames.
 - **`AcornErrors`** hooks `after_setup_theme` (priority 5) on Sage/Acorn sites
-  to forward Laravel `error`+ log events into the same transport pipeline.
+  to forward exceptions logged through Laravel at `error` or above into the
+  same transport pipeline. A plain `Log::error()` without an exception isn't
+  forwarded.
 
 ## Development
 
