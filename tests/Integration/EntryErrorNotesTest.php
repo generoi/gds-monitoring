@@ -29,6 +29,16 @@ class EntryErrorNotesTest extends TestCase
         $this->assertSame([], $this->lines);
     }
 
+    public function test_mailchimp_rate_limiting_the_visitors_address_is_not_logged(): void
+    {
+        $entryId = $this->entry($this->form(), time());
+        $this->mailchimpResponse(404, 'Resource Not Found', 'The requested resource could not be found.');
+        $this->mailchimpResponse(400, 'Invalid Resource', "jane@example.com has signed up to a lot of lists very recently; we're not allowing more signups for now");
+        \GFFormsModel::add_note($entryId, 0, 'Mailchimp', "Mailchimp Feed 1: Unable to add contact: Invalid Resource: jane@example.com has signed up to a lot of lists very recently; we're not allowing more signups for now", 'gravityformsmailchimp', 'error');
+
+        $this->assertSame([], $this->lines);
+    }
+
     public function test_mailchimp_refusing_the_feeds_merge_fields_is_logged(): void
     {
         $formId = $this->form();
