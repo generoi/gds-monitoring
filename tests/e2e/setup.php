@@ -6,7 +6,8 @@
  * and no lines recorded yet. Prints the ids as JSON. With "expire-uploads",
  * the page's upload nonce lives 2 seconds; with "validate-state", the select
  * is state checked, as the form editor sets on a new field; with "csp", the
- * site sends a policy with a nonce; with "iframe", the form submits in one.
+ * site sends a policy with a nonce, with "csp-bare" one whose theme adds it
+ * only through WordPress; with "iframe", the form submits in one.
  */
 if (in_array('expire-uploads', $args, true)) {
     update_option('gds_monitoring_e2e_upload_nonce_life', 2);
@@ -14,7 +15,8 @@ if (in_array('expire-uploads', $args, true)) {
     delete_option('gds_monitoring_e2e_upload_nonce_life');
 }
 
-update_option('gds_monitoring_e2e_csp', (int) in_array('csp', $args, true));
+update_option('gds_monitoring_e2e_csp', current(array_intersect(['csp', 'csp-bare'], $args)) ?: '');
+delete_transient('gds_monitoring_csp_checked');
 delete_option('gds_monitoring_csp_output');
 $ajax = in_array('iframe', $args, true) ? 'true' : 'false';
 

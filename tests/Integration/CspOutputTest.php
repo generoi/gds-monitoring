@@ -64,11 +64,12 @@ class CspOutputTest extends TestCase
         $post = self::factory()->post->create();
         $this->go_to('/?p='.$post);
         $_SERVER['REQUEST_METHOD'] = 'POST';
-        $_POST['gform_submit'] = '4';
+        $form = (int) \GFAPI::add_form(['title' => 'Contact', 'fields' => []]);
+        $_POST['gform_submit'] = (string) $form;
         $html = $this->page('', self::ADD_ON);
 
         $this->assertSame(
-            ["gds-monitoring: report csp blog 1: own script blocked on POST post {$post} form 4, before the doctype: window.parent, GF_Google_Analytics.send_unique_to_gtm()"],
+            ["gds-monitoring: report csp blog 1: own script blocked on POST post {$post} form {$form}, before the doctype: window.parent, GF_Google_Analytics.send_unique_to_gtm()"],
             $this->inspect($html)
         );
         $this->assertSame([], $this->inspect($html));
@@ -133,11 +134,34 @@ class CspOutputTest extends TestCase
         ];
     }
 
-    public function test_a_name_the_visitor_sent_is_not_used(): void
+    /**
+     * @dataProvider sent
+     */
+    public function test_a_name_the_visitor_sent_is_not_used(string $sent, string $script, string $name): void
     {
-        $_POST['input_3'] = ['1' => "Ada\nLovelace(CEO)"];
+        $_POST['input_3'] = ['1' => $sent];
 
-        $this->assertSame(['gds-monitoring: report csp blog 1: own script blocked on a listing: track()'], $this->inspect($this->page("<script>// Ada\nLovelace(CEO)\ntrack()</script>")));
+        $this->assertSame(['gds-monitoring: report csp blog 1: own script blocked on a listing: '.$name], $this->inspect($this->page($script), [self::STRICT]));
+    }
+
+    /**
+     * @return array<string,list<string>>
+     */
+    public function sent(): array
+    {
+        return [
+            // Not track(): sending that too would give the script another name.
+            'function' => ["Ada\nLovelace(CEO)", "<script>// Ada\nLovelace(CEO)\ntrack()</script>", 'unnamed'],
+            'id' => ['ada-lovelace', '<script id="ada-lovelace">track()</script>', 'track()'],
+            'file' => ['Ada Lovelace', '<script src="https://vendor.example/t/Ada%20Lovelace/a.js"></script>', 'https://vendor.example/…'],
+        ];
+    }
+
+    public function test_a_form_that_does_not_exist_is_not_named(): void
+    {
+        $_POST['gform_submit'] = '1000000000';
+
+        $this->assertSame(['gds-monitoring: report csp blog 1: own script blocked on a listing: fbq()'], $this->inspect($this->page('<script>fbq("init")</script>')));
     }
 
     /**
@@ -159,7 +183,7 @@ class CspOutputTest extends TestCase
             'nonce' => ['<script nonce="abc">a()</script>', self::NONCE],
             'event handler allowed apart' => ['<a onclick="a()">x</a>', "Content-Security-Policy: script-src 'nonce-abc'; script-src-attr 'unsafe-inline'"],
             'event handler by hash' => ['<a onclick="a()">x</a>', "Content-Security-Policy: script-src-attr 'unsafe-hashes' 'sha256-".base64_encode(hash('sha256', 'a()', true))."'"],
-            'event handlers not run' => ['<noscript><a onclick="a()">x</a></noscript><a onclick="">x</a><a on-click="a()">x</a>', self::NONCE],
+            'event handlers not run' => ['<noscript><a onclick="a()">x</a></noscript><a onclick="">x</a><a on-click="a()">x</a><a once="a()" online="a()">x</a>', self::NONCE],
             'nonce keyword in capitals' => ['<script nonce="abc">a()</script>', "Content-Security-Policy: script-src 'NONCE-abc'"],
             'nomodule' => ['<script nomodule>a()</script>', self::NONCE],
             'unsafe-inline without a nonce' => ['<script>a()</script>', "Content-Security-Policy: script-src 'self' 'unsafe-inline'"],
@@ -209,7 +233,12 @@ class CspOutputTest extends TestCase
     public function test_page_views_are_checked_once_a_minute_and_submissions_always(): void
     {
         delete_transient(CspOutput::CHECKED);
-        $this->assertTrue(CspOutput::due());
+        (new CspOutput)->finish();
+        $this->assertTrue(CspOutput::due(), 'a request without a page');
+
+        $check = new CspOutput;
+        $check->keep($this->page(''));
+        $check->finish();
         $this->assertFalse(CspOutput::due());
 
         $_SERVER['REQUEST_METHOD'] = 'POST';
@@ -219,10 +248,8 @@ class CspOutputTest extends TestCase
     public function test_no_buffer_is_opened_without_a_policy(): void
     {
         $level = ob_get_level();
-        $check = new CspOutput;
-        $check->start();
+        (new CspOutput)->start();
 
-        $this->assertSame('page.php', $check->startLate('page.php'));
         $this->assertSame($level, ob_get_level());
     }
 
@@ -230,13 +257,29 @@ class CspOutputTest extends TestCase
     {
         $check = new CspOutput;
         ob_start();
-        ob_start([$check, 'buffer'], 4096);
+        ob_start([$check, 'buffer']);
         echo 'discarded';
         ob_clean();
         echo str_repeat('x', 5000);
         echo 'end';
-        ob_end_flush();
+        $check->stop();
 
         $this->assertSame(str_repeat('x', 5000).'end', ob_get_clean());
+    }
+
+    public function test_a_buffer_the_theme_left_open_is_not_closed(): void
+    {
+        $check = new CspOutput;
+        ob_start();
+        ob_start([$check, 'buffer']);
+        ob_start(fn (string $html): string => str_replace('<script', '<script nonce="abc"', $html));
+        $level = ob_get_level();
+        $check->stop();
+        $this->assertSame($level, ob_get_level());
+
+        echo '<script>a()</script>';
+        ob_end_flush();
+        ob_end_flush();
+        $this->assertSame('<script nonce="abc">a()</script>', ob_get_clean());
     }
 }

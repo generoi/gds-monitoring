@@ -147,8 +147,8 @@ lasts past a deploy is reported again under the new name.
 
 A browser reports a blocked inline script without saying whose it is, and an
 extension's looks the same, so those aren't sent. `CspOutput` finds the site's
-own on the server instead: it keeps a copy of a page sent with a policy as it's
-rendered and, once it's sent, compares its scripts with the policy in the
+own on the server instead: it keeps a copy of a page rendered with a policy and,
+at the end of the request, compares its scripts with the policy in the
 response's headers. Every form submission (any `POST`) is checked, other page
 views once a minute per site. One page is enough to report, a form's
 confirmation included, which only the visitor who sent it gets.
@@ -164,19 +164,24 @@ a policy without `'self'`). A report-only policy's are reported as
 
 An inline script can hold what the visitor typed, so a line names it by its
 `id`, or else the first function it calls or name in it, never its strings,
-and a file without its query. Where strings can't be told from code for sure, it
-may be `unnamed`. The page is given by its post's id, not its path. At most 20
+and a file by its host and path. Where strings can't be told from code for sure,
+or the name is in what the visitor sent, it may be `unnamed`. The page is given by its post's id, not its path. At most 20
 scripts are reported per 12 h, site and kind of policy, then a line says the
 rest aren't.
 
-The page is read from `wp` on. A theme that adds nonces to scripts in an output
-buffer has to open it on `wp` or later; one opened earlier changes the page
-after this check, which then reports scripts the browser runs.
+What a plugin prints on the `wp` hook is copied in a buffer closed right after
+it, and the page itself from WordPress's own template buffer, which holds a
+checked page back until it's rendered. WordPress has that from 6.9; on an older
+one only what's printed on `wp` is checked. A theme that adds nonces in an output
+buffer over the whole page has to open that on `wp`. One opened earlier changes
+the page after this check, which then reports scripts the browser runs; with one
+opened later (on `template_redirect`), only what's printed on `wp` is checked.
 
 Not covered: a page served from cache (checked when it was rendered), the
 admin and login pages, pages rendered for someone who can edit posts, HTML
 returned by REST or `admin-ajax.php`, code a script such as GTM adds in the
-browser, a policy in a `<meta>` tag, and pages past 2 MB.
+browser, `javascript:` links, a policy in a `<meta>` tag, a FacetWP refresh, and
+what's past 2 MB of a page.
 
 ## Reporting from other plugins
 

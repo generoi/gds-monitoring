@@ -54,10 +54,12 @@ add_action('wp_footer', function (): void {
 
 // With setup.php's "csp", a site whose theme adds its policy's nonce to
 // WordPress's inline scripts and, in a buffer opened on `wp`, to the rest, and an add-on that echoes a script of its
-// own just before that, as Gravity Forms' Google Analytics add-on does.
+// own just before that, as Gravity Forms' Google Analytics add-on does. With
+// "csp-bare", the theme has no such buffer and a plugin prints an onclick and a
+// script in the footer.
 add_action('send_headers', function (): void {
     if (get_option('gds_monitoring_e2e_csp')) {
-        header("Content-Security-Policy: script-src 'self' 'nonce-e2e'; script-src-attr 'unsafe-inline'; worker-src blob:");
+        header("Content-Security-Policy: script-src 'self' 'nonce-e2e'; script-src-attr ".(get_option('gds_monitoring_e2e_csp') === 'csp' ? "'unsafe-inline'" : "'none'").'; worker-src blob:');
     }
 });
 add_filter('wp_inline_script_attributes', fn (array $attributes): array => get_option('gds_monitoring_e2e_csp') ? $attributes + ['nonce' => 'e2e'] : $attributes);
@@ -67,15 +69,41 @@ add_action('wp', function (): void {
     }
 }, 9);
 add_action('wp', function (): void {
-    if (get_option('gds_monitoring_e2e_csp')) {
+    if (get_option('gds_monitoring_e2e_csp') === 'csp') {
         ob_start(fn (string $html): string => (string) preg_replace('/<script(?=[\s>])(?![^>]*\snonce=)/', '<script nonce="e2e"', $html));
     }
 }, 10);
 
-// With ?gds_e2e_download, a file larger than the memory limit, sent as a plugin
-// that doesn't clear the output buffers does.
-add_action('plugins_loaded', function (): void {
-    if (! isset($_GET['gds_e2e_download'])) {
+add_action('wp_footer', function (): void {
+    if (get_option('gds_monitoring_e2e_csp') === 'csp-bare') {
+        echo '<button onclick="GDS_E2E.open()">Open</button><script>GDS_E2E.init();</script>';
+    }
+});
+
+// With ?gds_e2e_redirect, a redirect.
+add_action('template_redirect', function (): void {
+    if (isset($_GET['gds_e2e_redirect'])) {
+        wp_safe_redirect(home_url('/'));
+        exit;
+    }
+});
+
+// On a gds_e2e_refresh, the page in JSON, collected as FacetWP does it.
+add_action('init', function (): void {
+    if (! isset($_POST['gds_e2e_refresh'])) {
+        return;
+    }
+    add_filter('wp_should_output_buffer_template_for_enhancement', '__return_false', 1);
+    add_action('shutdown', function (): void {
+        wp_send_json(['template' => ob_get_clean()]);
+    }, 0);
+    ob_start();
+});
+
+// With ?gds_e2e_download=<hook>, a file larger than the memory limit, sent on
+// that hook as a plugin that doesn't clear the output buffers does.
+$download = function (): void {
+    if (($_GET['gds_e2e_download'] ?? '') !== current_action()) {
         return;
     }
     ini_set('memory_limit', '64M');
@@ -84,7 +112,15 @@ add_action('plugins_loaded', function (): void {
     header('Content-Type: application/octet-stream');
     fpassthru($file);
     exit;
+};
+add_action('plugins_loaded', $download);
+// Gravity Forms keeps a buffer of its own open, which would hold the file too.
+add_action('parse_request', function (): void {
+    while (isset($_GET['gds_e2e_download']) && ob_get_level() > 0) {
+        ob_end_clean();
+    }
 });
+add_action('template_redirect', $download);
 
 add_action('gform_loaded', function (): void {
     GFForms::include_feed_addon_framework();

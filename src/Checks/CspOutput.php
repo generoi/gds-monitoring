@@ -12,11 +12,12 @@ use GeneroWP\Monitoring\Log;
  * injected script is never in there, so one page is enough to report, unlike
  * the blocks browsers send (JsErrors).
  *
- * The buffer is opened first on `wp`, once the headers are sent, and only for
- * HTML with a policy: not earlier, since PHP holds a whole readfile() in
- * memory when a buffer is open, and a download needn't get this far. It passes
- * the page on as it comes and keeps a copy. A theme adding its nonces in a
- * buffer has to open that on `wp` or later, or its scripts are reported.
+ * What's printed on `wp`, before the template, is copied in a buffer closed
+ * right after it, and the page from WordPress's own template buffer (6.9+). No
+ * buffer of ours is open in between: PHP holds a whole readfile() in memory in
+ * one, and FacetWP takes the page out of the topmost. A theme adding its nonces
+ * in a buffer over the whole page has to open that on `wp`; one opened earlier
+ * has its scripts reported, and with a later one only `wp` is checked.
  *
  * Every form submission is checked, other page views once a minute per site.
  *
@@ -38,25 +39,24 @@ final class CspOutput implements Check
     /** Scripts named in one line. */
     private const NAMED = 3;
 
-    /** As PHP's usual output_buffering, so the page is sent as early as without this. */
-    private const CHUNK = 4096;
-
     private const MAX_BYTES = 2 * MB_IN_BYTES;
 
     /** The type attributes a browser runs, or holds to the policy as if it did. */
     private const TYPES = '#^(?:|module|importmap|speculationrules|(?:text|application)/(?:x-)?(?:java|ecma)script|text/(?:jscript|livescript|javascript1\.[0-5]))$#';
 
+    /** Not any attribute in on…: "once" and "online" aren't handlers. */
+    private const HANDLERS = '/^on(?:abort|afterprint|animation(?:cancel|end|iteration|start)|auxclick|before(?:input|match|print|toggle|unload)|blur|cancel|canplay(?:through)?|change|click|close|command|contextmenu|copy|cuechange|cut|dblclick|drag(?:end|enter|leave|over|start)?|drop|durationchange|emptied|ended|error|focus(?:in|out)?|formdata|hashchange|input|invalid|key(?:down|press|up)|languagechange|load(?:eddata|edmetadata|start)?|message|mouse(?:down|enter|leave|move|out|over|up|wheel)|offline|online|page(?:hide|show)|paste|pause|play(?:ing)?|pointer(?:cancel|down|enter|leave|move|out|over|up)|popstate|progress|ratechange|reset|resize|scroll(?:end)?|search|seek(?:ed|ing)|select(?:ionchange|start)?|slotchange|stalled|storage|submit|suspend|timeupdate|toggle|touch(?:cancel|end|move|start)|transition(?:cancel|end|run|start)|unload|volumechange|waiting|wheel)$/';
+
     private string $html = '';
 
     private bool $started = false;
 
-    private ?bool $keep = null;
+    /** How many buffers were open after `wp`. */
+    private int $level = 0;
 
     public function register(): void
     {
         add_action('wp', [$this, 'start'], PHP_INT_MIN);
-        // Again for a theme that sends its policy on `template_redirect`.
-        add_filter('template_include', [$this, 'startLate'], PHP_INT_MIN);
     }
 
     public function start(): void
@@ -70,7 +70,8 @@ final class CspOutput implements Check
             return;
         }
 
-        ob_start([$this, 'buffer'], self::CHUNK);
+        ob_start([$this, 'buffer']);
+        add_action('wp', [$this, 'stop'], PHP_INT_MAX);
         // Right after WordPress flushes its buffers at 1.
         add_action('shutdown', [$this, 'finish'], 2);
     }
@@ -78,47 +79,58 @@ final class CspOutput implements Check
     /** Whether to check this request: always a form's, which only its sender sees. */
     public static function due(): bool
     {
-        if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
-            return true;
-        }
-        if (get_transient(self::CHECKED)) {
-            return false;
-        }
-        set_transient(self::CHECKED, 1, MINUTE_IN_SECONDS);
-
-        return true;
+        return self::isPost() || ! get_transient(self::CHECKED);
     }
 
-    public function startLate(mixed $template): mixed
+    public function stop(): void
     {
-        $this->start();
+        $ours = self::class.'::buffer';
+        if ((ob_get_status()['name'] ?? '') === $ours) {
+            ob_end_flush();
+        } elseif (in_array($ours, ob_list_handlers(), true)) {
+            // Under a buffer the theme opened on `wp`: gets the page from that,
+            // with the nonces it adds.
+            return;
+        }
 
-        return $template;
+        $this->level = ob_get_level();
+        // Before WordPress decides at 1000 whether to open its buffer.
+        add_action('wp_before_include_template', [$this, 'startPage'], 999);
     }
 
-    /**
-     * Passes the output on untouched. What another plugin discards (a file
-     * download clearing the buffers) was never sent, so it isn't kept.
-     */
-    public function buffer(string $chunk, int $phase): string
+    public function startPage(): void
     {
-        if ($chunk === '' || $phase & PHP_OUTPUT_HANDLER_CLEAN) {
-            return $chunk;
+        // Another buffer since: it may add the nonces after WordPress's is done.
+        if (ob_get_level() <= $this->level) {
+            add_action('wp_finalized_template_enhancement_output_buffer', [$this, 'keep'], PHP_INT_MAX);
+        }
+    }
+
+    /** Passes the output on untouched, and keeps what isn't discarded. */
+    public function buffer(string $output, int $phase): string
+    {
+        if (! ($phase & PHP_OUTPUT_HANDLER_CLEAN)) {
+            $this->keep($output);
         }
 
-        // A download sent by a template has set its own type by now.
-        $this->keep ??= self::isHtml(headers_list());
-        if ($this->keep && strlen($this->html) < self::MAX_BYTES) {
-            $this->html .= $chunk;
-        }
+        return $output;
+    }
 
-        return $chunk;
+    /** Only keeps it: nothing in a buffer's callback may open a buffer, as a hook on logging could. */
+    public function keep(string $output): void
+    {
+        $this->html .= substr($output, 0, self::MAX_BYTES - strlen($this->html));
     }
 
     public function finish(): void
     {
         try {
-            if ($this->html !== '') {
+            // A download sent by a template has set its own type by now.
+            if ($this->html !== '' && self::isHtml(headers_list())) {
+                // Not when it started: a redirect has no page to check.
+                if (! self::isPost()) {
+                    set_transient(self::CHECKED, 1, MINUTE_IN_SECONDS);
+                }
                 $this->inspect($this->html, headers_list());
             }
         } catch (\Throwable) {
@@ -210,7 +222,7 @@ final class CspOutput implements Check
             if ($checkHandlers) {
                 foreach ($tags->get_attribute_names_with_prefix('on') ?? [] as $attribute) {
                     $code = $tags->get_attribute($attribute);
-                    if (is_string($code) && trim($code) !== '' && preg_match('/^on[a-z]+$/', $attribute) && ! (in_array("'unsafe-hashes'", array_map('strtolower', $handlerSources), true) && self::hashed($code, $handlerSources))) {
+                    if (is_string($code) && trim($code) !== '' && preg_match(self::HANDLERS, $attribute) && ! (in_array("'unsafe-hashes'", array_map('strtolower', $handlerSources), true) && self::hashed($code, $handlerSources))) {
                         $blocked[$attribute.' '.Log::clean(self::name($code), 60)] = $early;
                     }
                 }
@@ -246,7 +258,7 @@ final class CspOutput implements Check
             }
 
             $id = $tags->get_attribute('id');
-            $blocked[Log::clean(is_string($id) && $id !== '' ? '#'.$id : self::name($code), 60)] = $early;
+            $blocked[Log::clean(is_string($id) && $id !== '' && ! self::submitted($id) ? '#'.$id : self::name($code), 60)] = $early;
         }
 
         return $blocked;
@@ -354,8 +366,17 @@ final class CspOutput implements Check
             return strtolower($match[1]).': script';
         }
 
+        $src = (string) preg_replace(['/[?#].*$/s', '~//[^/]*@~'], ['', '//'], $src);
+        preg_match('~^((?:https?:)?//[^/]*)?(.*)$~is', $src, $parts);
+        foreach (array_filter(explode('/', $parts[2] ?? '')) as $part) {
+            if (self::submitted(rawurldecode($part))) {
+                $src = $parts[1].'/…';
+                break;
+            }
+        }
+
         // Log::clean() takes a CDN's package@version for an email address.
-        return Log::clean(str_replace('@', ' @', (string) preg_replace(['/[?#].*$/s', '~//[^/]*@~'], ['', '//'], $src)), 80);
+        return Log::clean(str_replace('@', ' @', $src), 80);
     }
 
     /**
@@ -365,7 +386,8 @@ final class CspOutput implements Check
      * strings and comments are used. Where those can't be told apart for sure
      * without parsing JavaScript (a regex, a value breaking out of its
      * quotes), only what comes before the first of them is. A name that is in
-     * the request is never used.
+     * the request makes it unnamed: with the next one instead, a visitor could
+     * give one script many names.
      */
     private static function name(string $code): string
     {
@@ -385,8 +407,8 @@ final class CspOutput implements Check
         $name = '[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*';
         preg_match_all('/(?<![\w$.])(?:(?:window|self|parent|top)\.)*('.$name.')\s*\(/', $stripped, $calls);
         foreach ($calls[1] as $call) {
-            if (! preg_match('/^(?:if|for|while|switch|catch|function|return|typeof|async|await|new|super|import|setTimeout|requestAnimationFrame)$|^(?:document|console|JSON|Object|Array|Math)\.|(?:^|\.)addEventListener$/', $call) && ! self::submitted($call)) {
-                return $call.'()';
+            if (! preg_match('/^(?:if|for|while|switch|catch|function|return|typeof|async|await|new|super|import|setTimeout|requestAnimationFrame)$|^(?:document|console|JSON|Object|Array|Math)\.|(?:^|\.)addEventListener$/', $call)) {
+                return self::submitted($call) ? 'unnamed' : $call.'()';
             }
         }
 
@@ -411,10 +433,15 @@ final class CspOutput implements Check
      */
     private static function request(): string
     {
-        $method = ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' ? 'POST ' : '';
         $form = $_POST['gform_submit'] ?? null; // phpcs:ignore WordPress.Security.NonceVerification
+        $form = is_string($form) && ctype_digit($form) && class_exists(\GFAPI::class) && \GFAPI::get_form((int) $form) ? ' form '.(int) $form : '';
 
-        return $method.(is_singular() ? 'post '.get_queried_object_id() : 'a listing').(is_numeric($form) ? ' form '.(int) $form : '');
+        return (self::isPost() ? 'POST ' : '').(is_singular() ? 'post '.get_queried_object_id() : 'a listing').$form;
+    }
+
+    private static function isPost(): bool
+    {
+        return ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST';
     }
 
     /**
