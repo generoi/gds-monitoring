@@ -81,10 +81,14 @@ final class FeedsNotRun implements Scheduled
                 continue;
             }
 
-            $processed = $this->processedFeeds(array_map(static fn (array $item): int => (int) $item[0]['id'], $candidates));
+            $feedIds = array_map(static fn (array $item): int => (int) $item[0]['id'], $formFeeds);
+            [$processed, $statuses] = $this->feedRuns(
+                array_map(static fn (array $item): int => (int) $item[0]['id'], $candidates),
+                $feedIds
+            );
 
             foreach ($formFeeds as [$feed, $addon]) {
-                [$missed, $due] = $this->missed($feed, $form, $addon, $candidates, $processed, $seen[(int) $feed['id']]);
+                [$missed, $due] = $this->missed($feed, $form, $addon, $candidates, $processed, $statuses, $seen[(int) $feed['id']]);
                 if ($missed > 0) {
                     Reports::write('gform', sprintf(
                         'feed not run form %d feed %d (%s): %d of %d entries in the last 24 h',
@@ -137,28 +141,49 @@ final class FeedsNotRun implements Scheduled
     }
 
     /**
-     * Batch-loads processed_feeds entry meta for all candidate entries in one query.
+     * Batch-loads processed_feeds and feed_<id>_status entry meta for all
+     * candidate entries in one query. Gravity Forms' async feed processor
+     * writes processed_feeds only on success, while feed_<id>_status is
+     * recorded whenever a feed runs (including failures).
      *
      * @param  list<int>  $entryIds
-     * @return array<int,array<string,list<int>>>
+     * @param  list<int>  $feedIds
+     * @return array{array<int,array<string,list<int>>>,array<int,array<int,true>>}
      */
-    private function processedFeeds(array $entryIds): array
+    private function feedRuns(array $entryIds, array $feedIds): array
     {
         global $wpdb;
 
         if (! $entryIds || ! class_exists('GFFormsModel')) {
-            return [];
+            return [[], []];
         }
 
+        $statusKeys = [];
+        foreach ($feedIds as $feedId) {
+            $statusKeys['feed_'.$feedId.'_status'] = $feedId;
+        }
+        $metaKeys = array_merge(['processed_feeds'], array_keys($statusKeys));
+
         $table = \GFFormsModel::get_entry_meta_table_name();
-        $placeholders = implode(', ', array_fill(0, count($entryIds), '%d'));
+        $keyPlaceholders = implode(', ', array_fill(0, count($metaKeys), '%s'));
+        $entryPlaceholders = implode(', ', array_fill(0, count($entryIds), '%d'));
         $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT entry_id, meta_value FROM {$table} WHERE meta_key = 'processed_feeds' AND entry_id IN ({$placeholders})",
-            $entryIds
+            "SELECT entry_id, meta_key, meta_value FROM {$table} WHERE meta_key IN ({$keyPlaceholders}) AND entry_id IN ({$entryPlaceholders})",
+            array_merge($metaKeys, $entryIds)
         ));
 
-        $map = [];
+        $processed = [];
+        $statuses = [];
         foreach ($rows as $row) {
+            $entryId = (int) $row->entry_id;
+            if ($row->meta_key !== 'processed_feeds') {
+                if (isset($statusKeys[$row->meta_key]) && (string) $row->meta_value !== '') {
+                    $statuses[$entryId][$statusKeys[$row->meta_key]] = true;
+                }
+
+                continue;
+            }
+
             $value = is_serialized($row->meta_value)
                 ? @unserialize($row->meta_value, ['allowed_classes' => false])
                 : $row->meta_value;
@@ -171,10 +196,10 @@ final class FeedsNotRun implements Scheduled
                     $bySlug[(string) $slug] = array_map('intval', $ids);
                 }
             }
-            $map[(int) $row->entry_id] = $bySlug;
+            $processed[$entryId] = $bySlug;
         }
 
-        return $map;
+        return [$processed, $statuses];
     }
 
     /**
@@ -185,9 +210,10 @@ final class FeedsNotRun implements Scheduled
      * @param  array<string,mixed>  $form
      * @param  list<array{array<string,mixed>,int}>  $candidates
      * @param  array<int,array<string,list<int>>>  $processed
+     * @param  array<int,array<int,true>>  $statuses
      * @return array{int,int}
      */
-    private function missed(array $feed, array $form, \GFFeedAddOn $addon, array $candidates, array $processed, int $since): array
+    private function missed(array $feed, array $form, \GFFeedAddOn $addon, array $candidates, array $processed, array $statuses, int $since): array
     {
         $missed = $due = 0;
         $slug = (string) $feed['addon_slug'];
@@ -197,8 +223,9 @@ final class FeedsNotRun implements Scheduled
                 continue;
             }
             $due++;
-            $ran = $processed[(int) $entry['id']][$slug] ?? [];
-            if (! in_array($feedId, $ran, true)) {
+            $entryId = (int) $entry['id'];
+            $ran = $processed[$entryId][$slug] ?? [];
+            if (! in_array($feedId, $ran, true) && ! isset($statuses[$entryId][$feedId])) {
                 $missed++;
             }
         }

@@ -140,6 +140,7 @@ class FeedsNotRunTest extends TestCase
         $this->assertSame([], $this->lines);
 
         gform_delete_meta($restored, 'processed_feeds');
+        gform_delete_meta($restored, "feed_{$feedId}_status");
         (new FeedsNotRun)->run($now);
         $this->assertCount(1, $this->lines);
     }
@@ -186,6 +187,29 @@ class FeedsNotRunTest extends TestCase
         (new FeedsNotRun)->run($now);
 
         $this->assertSame([], $this->lines);
+    }
+
+    public function test_a_feed_that_ran_and_recorded_a_status_is_not_counted_as_missed(): void
+    {
+        $now = time();
+        $formId = $this->form();
+        $feedA = $this->feed($formId);
+        $feedB = $this->feed($formId);
+
+        $entryId = $this->entry($formId, $now - 3 * HOUR_IN_SECONDS);
+        gform_update_meta($entryId, "feed_{$feedA}_status", [[
+            'timestamp' => $now - 3 * HOUR_IN_SECONDS,
+            'status' => 'failed',
+            'code' => '400',
+            'message' => 'Rate limited',
+            'data' => '',
+        ]]);
+
+        (new FeedsNotRun)->run($now);
+
+        $this->assertSame([
+            "gds-monitoring: report gform blog 1: feed not run form {$formId} feed {$feedB} (gdstestfeed): 1 of 1 entries in the last 24 h",
+        ], $this->lines);
     }
 
     public function test_multiple_feeds_on_the_same_form_are_checked_independently(): void
