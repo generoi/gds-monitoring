@@ -21,6 +21,7 @@ final class GformMailchimp
         'permanently deleted',
         'compliance state',
         'valid email address',
+        'has signed up to a lot of lists',
     ];
 
     /** Mailchimp's detail on the request that just failed. */
