@@ -79,6 +79,7 @@ final class SpamEntries implements Check
             __('Score of %1$s is less than or equal to the threshold of %2$s.', 'gravityformsrecaptcha'),
             __('The submission rate limit for this IP address was exceeded.', 'gravityforms-altcha'),
             '*** Forbidden. Sender blacklisted. Anti-Spam by CleanTalk. ***',
+            '*** Forbidden. %1$sYour IP belongs to a high spam risk network. Anti-Spam by CleanTalk. ***',
         ];
     }
 
