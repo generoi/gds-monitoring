@@ -2,6 +2,7 @@
 
 namespace GeneroWP\Monitoring\Tests\Integration;
 
+use GeneroWP\Monitoring\Checks\SpamEntries;
 use GeneroWP\Monitoring\ScriptMarker;
 use GeneroWP\Monitoring\Tests\Support\TestCase;
 
@@ -11,9 +12,9 @@ class SpamEntriesTest extends TestCase
      * Submits through Gravity Forms with a spam filter that flags the
      * submission for reason, as the honeypot or reCAPTCHA does.
      */
-    private function submitAsSpam(string $filter, string $reason): int
+    private function submitAsSpam(string $filter, string $reason, ?int $formId = null): int
     {
-        $formId = $this->form();
+        $formId ??= $this->form();
         $spam = function (bool $isSpam, array $form) use ($filter, $reason): bool {
             if ($filter !== '') {
                 \GFCommon::set_spam_filter((int) $form['id'], $filter, $reason);
@@ -93,18 +94,61 @@ class SpamEntriesTest extends TestCase
 
     /**
      * Our script ran, Gravity Forms' didn't: a person whose page failed to
-     * load or run it.
+     * load or run it. Requires SCRIPT_THRESHOLD distinct visitors in an hour.
      *
      * @dataProvider scriptReasons
      */
     public function test_a_person_whose_gravity_forms_script_did_not_run_is_logged(string $reason): void
     {
+        $formId = $this->form();
+        $prevIp = $_SERVER['REMOTE_ADDR'] ?? null;
         $_POST[ScriptMarker::INPUT] = '1';
-        $formId = $this->submitAsSpam('Honeypot Spam Filter', $reason);
-        unset($_POST[ScriptMarker::INPUT]);
+
+        try {
+            for ($i = 1; $i <= SpamEntries::SCRIPT_THRESHOLD; $i++) {
+                $_SERVER['REMOTE_ADDR'] = '192.0.2.'.$i;
+                $this->submitAsSpam('Honeypot Spam Filter', $reason, $formId);
+                if ($i < SpamEntries::SCRIPT_THRESHOLD) {
+                    $this->assertSame([], $this->lines);
+                }
+            }
+        } finally {
+            unset($_POST[ScriptMarker::INPUT]);
+            if ($prevIp === null) {
+                unset($_SERVER['REMOTE_ADDR']);
+            } else {
+                $_SERVER['REMOTE_ADDR'] = $prevIp;
+            }
+            delete_transient(SpamEntries::scriptSpamTransient($formId, $reason));
+        }
 
         $this->assertCount(1, $this->lines);
         $this->assertMatchesRegularExpression('/^gds-monitoring: report gform blog 1: spam form '.$formId.' entry \d+ \(Honeypot Spam Filter\): '.preg_quote($reason, '/').'$/', $this->lines[0]);
+    }
+
+    public function test_repeated_script_reason_from_same_ip_is_not_logged(): void
+    {
+        $formId = $this->form();
+        $reason = 'The version_hash was not included in the submission.';
+        $prevIp = $_SERVER['REMOTE_ADDR'] ?? null;
+        $_POST[ScriptMarker::INPUT] = '1';
+        $_SERVER['REMOTE_ADDR'] = '192.0.2.10';
+
+        try {
+            for ($i = 0; $i < SpamEntries::SCRIPT_THRESHOLD + 2; $i++) {
+                $this->submitAsSpam('Honeypot Spam Filter', $reason, $formId);
+            }
+        } finally {
+            unset($_POST[ScriptMarker::INPUT]);
+            if ($prevIp === null) {
+                unset($_SERVER['REMOTE_ADDR']);
+            } else {
+                $_SERVER['REMOTE_ADDR'] = $prevIp;
+            }
+            delete_transient(SpamEntries::scriptSpamTransient($formId, $reason));
+        }
+
+        $this->assertSame([], $this->lines);
     }
 
     public function test_other_bot_reasons_are_skipped_whatever_ran(): void
