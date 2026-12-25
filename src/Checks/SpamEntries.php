@@ -70,6 +70,7 @@ final class SpamEntries implements Check
     {
         return [
             __('The honeypot input is not empty.', 'gravityforms'),
+            'A link or URL was found in field: %s (#%d - %s).',
             __('The version_hash was not included in the submission.', 'gravityforms'),
             __('The gform_submission_speeds input is empty or invalid.', 'gravityforms'),
             __('The source URL does not match the expected URL.', 'gravityforms'),
