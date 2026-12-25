@@ -60,6 +60,7 @@ class SpamEntriesTest extends TestCase
     {
         return [
             'honeypot filled' => ['Honeypot Spam Filter', 'The honeypot input is not empty.'],
+            'URL in field' => ['Honeypot Spam Filter', 'A link or URL was found in field: Name (#6 - name).'],
             'no version_hash' => ['Honeypot Spam Filter', 'The version_hash was not included in the submission.'],
             'source URL mismatch' => ['Honeypot Spam Filter', 'The source URL does not match the expected URL.'],
             'speed check' => ['Honeypot Spam Filter', '1 of 3 submissions met the speed check threshold (500 ms). Min required: 2. All speeds (ms): 120, 90, 800.'],
