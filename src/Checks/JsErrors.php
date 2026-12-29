@@ -96,6 +96,45 @@ final class JsErrors implements Check, Scheduled
         'manifest-src',
     ];
 
+    /**
+     * Datacenter crawler CIDRs whose headless link-inspection bots spoof
+     * standard mobile Chrome/Safari User-Agents and rotate across multiple IPs
+     * (bypassing both the UA filter and per-IP deduplication).
+     *
+     * Meta Platforms, Inc. (AS32934): `whois -h whois.radb.net -- '-i origin AS32934'`.
+     */
+    private const IGNORED_CIDRS = [
+        '31.13.24.0/21',
+        '31.13.64.0/18',
+        '45.64.40.0/22',
+        '57.141.0.0/19',
+        '57.141.32.0/22',
+        '57.144.0.0/14',
+        '66.220.144.0/20',
+        '69.63.176.0/20',
+        '69.171.224.0/19',
+        '74.119.76.0/22',
+        '102.132.96.0/20',
+        '103.4.96.0/22',
+        '129.134.0.0/16',
+        '147.75.208.0/20',
+        '157.240.0.0/16',
+        '163.70.128.0/17',
+        '163.77.128.0/17',
+        '173.252.64.0/18',
+        '179.60.192.0/22',
+        '185.60.216.0/22',
+        '185.89.216.0/22',
+        '204.15.20.0/22',
+        '2401:db00::/32',
+        '2620:0:1c00::/40',
+        '2803:6080::/29',
+        '2a03:2880::/31',
+        '2a03:2887:ff2c::/47',
+        '2a03:83e0::/30',
+        '2a10:f781:10:cee0::/64',
+    ];
+
     public function register(): void
     {
         add_action('wp_head', [$this, 'print'], 1);
@@ -179,6 +218,11 @@ final class JsErrors implements Check, Scheduled
             return true;
         }
 
+        $ip = self::clientIp();
+        if ($ip !== null && self::ignoredIp($ip)) {
+            return true;
+        }
+
         $fetchSite = is_string($_SERVER['HTTP_SEC_FETCH_SITE'] ?? null) ? strtolower(trim($_SERVER['HTTP_SEC_FETCH_SITE'])) : '';
         if ($fetchSite !== '' && $fetchSite !== 'same-origin') {
             return true;
@@ -206,6 +250,50 @@ final class JsErrors implements Check, Scheduled
         }
 
         return false;
+    }
+
+    private static function ignoredIp(string $ip): bool
+    {
+        foreach (self::IGNORED_CIDRS as $cidr) {
+            if (self::ipInCidr($ip, $cidr)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static function ipInCidr(string $ip, string $cidr): bool
+    {
+        $parts = explode('/', $cidr, 2);
+        if (count($parts) !== 2) {
+            return false;
+        }
+
+        $ipBin = @inet_pton($ip);
+        $netBin = @inet_pton($parts[0]);
+        if ($ipBin === false || $netBin === false || strlen($ipBin) !== strlen($netBin)) {
+            return false;
+        }
+
+        $bits = (int) $parts[1];
+        if ($bits < 0 || $bits > strlen($ipBin) * 8) {
+            return false;
+        }
+
+        $bytes = intdiv($bits, 8);
+        $rem = $bits % 8;
+        if ($bytes > 0 && substr($ipBin, 0, $bytes) !== substr($netBin, 0, $bytes)) {
+            return false;
+        }
+        if ($rem > 0) {
+            $mask = (0xFF << (8 - $rem)) & 0xFF;
+            if ((ord($ipBin[$bytes]) & $mask) !== (ord($netBin[$bytes]) & $mask)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

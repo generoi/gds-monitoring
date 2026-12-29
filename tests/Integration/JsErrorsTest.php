@@ -743,4 +743,31 @@ class JsErrorsTest extends TestCase
             remove_filter('gds/monitoring/js_client_ip', '__return_null');
         }
     }
+
+    public function test_meta_crawler_ips_with_spoofed_mobile_ua_are_ignored(): void
+    {
+        $prevUa = $_SERVER['HTTP_USER_AGENT'] ?? null;
+        $_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+
+        try {
+            foreach (['66.220.149.27', '31.13.115.117', '31.13.115.3', '66.220.149.114', '57.141.0.44', '2a03:2880:f003:c07:face:b00c::1'] as $ip) {
+                $this->send(ip: $ip);
+            }
+
+            $this->assertSame([], $this->lines);
+
+            // Real visitor IPs with the same mobile UA still count normally.
+            for ($i = 0; $i < JsErrors::THRESHOLD; $i++) {
+                $this->send();
+            }
+
+            $this->assertSame([self::LINE], $this->lines);
+        } finally {
+            if ($prevUa === null) {
+                unset($_SERVER['HTTP_USER_AGENT']);
+            } else {
+                $_SERVER['HTTP_USER_AGENT'] = $prevUa;
+            }
+        }
+    }
 }
