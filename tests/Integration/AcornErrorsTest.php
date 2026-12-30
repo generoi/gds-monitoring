@@ -8,7 +8,8 @@ use GeneroWP\Monitoring\Plugin;
 use GeneroWP\Monitoring\Tests\Support\TestCase;
 use GeneroWP\Monitoring\Transports\Transport;
 
-require_once dirname(__DIR__).'/Support/roots-app.php';
+// In a site Acorn's own is there, and calls the global app() that exists once Acorn has booted.
+require_once dirname(__DIR__).'/Support/'.(function_exists('Roots\\app') ? 'app.php' : 'roots-app.php');
 
 class AcornErrorsTest extends TestCase
 {

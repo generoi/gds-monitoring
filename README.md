@@ -249,5 +249,8 @@ composer lint
 composer stan
 ```
 
+A site can run the same tests against the versions of WordPress and the plugins
+that it has installed, see `tests/bootstrap-site.php`.
+
 Gravity Forms is a dev dependency from Genero's private packagist; CI installs
 it with the organisation's Composer bot.

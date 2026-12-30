@@ -288,7 +288,9 @@ class TransportTest extends TestCase
         $repoRoot = dirname(__DIR__, 2);
         $openBasedir = implode(PATH_SEPARATOR, [$repoRoot, '/var/tmp']);
         $script = <<<'PHP'
-require $argv[1] . '/vendor/autoload.php';
+spl_autoload_register(static function (string $class) use ($argv): void {
+    require $argv[1] . '/src/' . str_replace(['GeneroWP\\Monitoring\\', '\\'], ['', '/'], $class) . '.php';
+});
 function apply_filters($tag, $value) { return $value; }
 $warnings = [];
 set_error_handler(static function (int $errno, string $errstr) use (&$warnings): bool {
