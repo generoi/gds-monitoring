@@ -1,0 +1,14 @@
+name: Tested up to
+
+on:
+  schedule:
+    - cron: '0 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  tested-up-to:
+    uses: generoi/github-actions/.github/workflows/tested-up-to.yml@v2

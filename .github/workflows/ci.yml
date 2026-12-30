@@ -4,6 +4,8 @@ on:
   push:
     branches: [master]
   pull_request:
+  # Started by tested-up-to.yml.
+  workflow_dispatch:
 
 permissions:
   contents: read
