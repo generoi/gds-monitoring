@@ -15,8 +15,9 @@ add_filter('gds/monitoring/write', function (bool $write, string $line): bool {
 }, 10, 2);
 
 // Playwright visits all originate from localhost; disable per-IP dedup so the
-// e2e suite's 6 page views from one browser reach JsErrors::THRESHOLD.
+// e2e suite's repeated submissions from one browser reach the thresholds.
 add_filter('gds/monitoring/js_client_ip', '__return_null');
+add_filter('gds/monitoring/spam_client_ip', '__return_null');
 
 // A page's upload nonce that expires within seconds, as a day-old cached page's.
 add_filter('nonce_life', function ($life, $action = '') {

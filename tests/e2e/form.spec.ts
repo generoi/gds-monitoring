@@ -143,9 +143,14 @@ async function withoutGravityFormsScripts(page: Page): Promise<void> {
  */
 test('a person whose Gravity Forms script did not run is logged as spam', async ({ page }) => {
     await withoutGravityFormsScripts(page);
-    await fill(page);
-    await page.locator('input[type="submit"], button[type="submit"]').first().click();
-    await page.waitForLoadState('load');
+    for (let i = 0; i < 3; i++) {
+        await fill(page);
+        await page.locator('input[type="submit"], button[type="submit"]').first().click();
+        await page.waitForLoadState('load');
+        if (i < 2) {
+            expect(lines()).toEqual([]);
+        }
+    }
 
     expect(latestStatus(site.form)).toBe('spam');
     expect(lines()).toEqual([

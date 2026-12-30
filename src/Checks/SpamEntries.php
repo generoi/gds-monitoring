@@ -15,6 +15,11 @@ use GeneroWP\Monitoring\ScriptMarker;
  */
 final class SpamEntries implements Check
 {
+    /** Distinct client IPs hitting a script-only spam reason within SCRIPT_WINDOW before reporting. */
+    public const SCRIPT_THRESHOLD = 3;
+
+    public const SCRIPT_WINDOW = HOUR_IN_SECONDS;
+
     public function register(): void
     {
         add_action('gform_entry_created', [$this, 'entryCreated'], 10, 2);
@@ -47,9 +52,18 @@ final class SpamEntries implements Check
         $normalized = trim((string) preg_replace('/\s+/', ' ', $reason));
         // A person whose Gravity Forms script didn't run is caught for the
         // inputs it adds: on a site where it fails to load, every real entry.
+        // Require a burst of distinct visitors so a single stealth bot that
+        // passes ScriptMarker doesn't page on a one-off spam submission.
         $person = ScriptMarker::ran() && $this->matches($this->scriptReasons(), $normalized);
         if (! $person && $this->matches($this->botReasons(), $normalized)) {
             return;
+        }
+        $throttle = false;
+        if ($person) {
+            if (! $this->recordScriptSpam($formId, $normalized)) {
+                return;
+            }
+            $throttle = 'script-spam-'.$formId.'-'.substr(hash('sha256', $normalized), 0, 8);
         }
 
         Reports::write('gform', sprintf(
@@ -58,7 +72,7 @@ final class SpamEntries implements Check
             (int) $entry['id'],
             (string) ($spam['filter'] ?? 'unknown'),
             Log::clean($reason) ?: 'no reason recorded'
-        ), false);
+        ), $throttle);
     }
 
     /**
@@ -95,6 +109,63 @@ final class SpamEntries implements Check
             __('The gform_submission_speeds input is empty or invalid.', 'gravityforms'),
             __('The source URL does not match the expected URL.', 'gravityforms'),
         ];
+    }
+
+    /**
+     * Records one real-browser script-reason spam hit for (form, reason),
+     * deduplicated per client IP hash over SCRIPT_WINDOW. Returns true once
+     * SCRIPT_THRESHOLD distinct visitors hit it within the window.
+     */
+    private function recordScriptSpam(int $formId, string $normalized, ?int $now = null): bool
+    {
+        $now ??= time();
+        $cutoff = $now - self::SCRIPT_WINDOW;
+        $transient = self::scriptSpamTransient($formId, $normalized);
+
+        $raw = get_transient($transient);
+        $seen = [];
+        if (is_array($raw)) {
+            foreach ($raw as $k => $ts) {
+                if (is_string($k) && is_int($ts) && $ts >= $cutoff) {
+                    $seen[$k] = $ts;
+                }
+            }
+        }
+
+        $ip = self::clientIp();
+        $visitor = $ip !== null
+            ? substr(hash('sha256', $formId.'|'.$normalized.'|'.$ip), 0, 16)
+            : 'anon-'.wp_generate_password(12, false);
+        $seen[$visitor] = $now;
+
+        if (count($seen) >= self::SCRIPT_THRESHOLD) {
+            delete_transient($transient);
+
+            return true;
+        }
+
+        set_transient($transient, $seen, self::SCRIPT_WINDOW);
+
+        return false;
+    }
+
+    public static function scriptSpamTransient(int $formId, string $normalized): string
+    {
+        return 'gds_monitoring_script_spam_'.$formId.'_'.substr(hash('sha256', $normalized), 0, 8);
+    }
+
+    private static function clientIp(): ?string
+    {
+        $raw = is_string($_SERVER['REMOTE_ADDR'] ?? null) ? trim($_SERVER['REMOTE_ADDR']) : '';
+        $ip = $raw !== '' && filter_var($raw, FILTER_VALIDATE_IP) !== false ? $raw : null;
+
+        /**
+         * Filter the client IP used to deduplicate script-reason spam entries per visitor.
+         * Return null to disable per-IP deduplication.
+         */
+        $filtered = apply_filters('gds/monitoring/spam_client_ip', $ip);
+
+        return is_string($filtered) && filter_var($filtered, FILTER_VALIDATE_IP) !== false ? $filtered : null;
     }
 
     /**
