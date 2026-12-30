@@ -28,6 +28,7 @@ Each is a class in `src/Checks/`.
 | `FeedsNotRun` | Hourly: an active feed with no run recorded for entries 1–24 h old that meet its condition | `report gform blog 2: feed not run form 4 feed 1 (gravityformsmailchimp): 4 of 9 entries in the last 24 h` |
 | `FormSilence` | Hourly: an active form placed on the site, with 10+ entries in 90 days, quiet for 1.5× its longest gap in them, and at least a day | `report gform blog 2: silent form 4: no entry for 40 h, longest gap in 90 days 15 h` |
 | `JsErrors` | An error thrown in visitors' browsers by one of the site's own script files, a script or stylesheet of its own missing from the server, or a request to another origin (or `blob:`/`data:` resource) its CSP blocked, sent from 3 distinct client IPs within a day (see [below](#errors-in-visitors-browsers)). The first per error in 12 h | `report js blog 1: TypeError: Cannot read properties of null (reading 'click') at themes/gds/public/app.js:12` / `report csp blog 1: img-src blocked https://px.vendor.example` |
+| `CspOutput` | A page the site rendered holds a script its own CSP blocks: a plugin echoing a `<script>` without the policy's nonce, or an `onclick` where the policy allows none (see [below](#scripts-the-sites-own-policy-blocks)). Each script once in 12 h | `report csp blog 1: own script blocked on POST post 12 form 4, before the doctype: window.parent, GF_Google_Analytics.send_unique_to_gtm()` |
 | `Reports` | Another plugin reports a problem only it can see (see below). The first per source in 12 h | `report plm blog 1: Failed to sync recipe: cURL error 28: …` |
 | `Jobs` | Hourly: a job another plugin said it completed (see below) has gone longer than the max age it gave. Watched only once it has completed on the site | `report job blog 1: overdue plm recipes: last completed 30 h ago` |
 | `Heartbeat` | Once a day, so a site that stopped logging can be told from a quiet one | `heartbeat` |
@@ -132,7 +133,8 @@ whose pixel or endpoint the policy doesn't list, or a player switching to
 `blob:` media, which otherwise fails silently. Only by directive and origin
 (or scheme). A report-only policy's violation is reported as
 `report csp-report-only …`: nothing was blocked yet, but it will be once the
-policy enforces. Not sent: inline code, eval, `blob:`/`data:` scripts or
+policy enforces. Not sent: inline code (the site's own is
+[found on the server](#scripts-the-sites-own-policy-blocks)), eval, `blob:`/`data:` scripts or
 styles (an extension's look the same), and what an extension's own script
 asked for.
 
@@ -140,6 +142,46 @@ The site keeps a count per error (message, file, line) or block (directive,
 origin) for a day. Once one is reported, page views sending it only read for
 12 h. A script file's name usually carries its build's hash, so an error that
 lasts past a deploy is reported again under the new name.
+
+## Scripts the site's own policy blocks
+
+A browser reports a blocked inline script without saying whose it is, and an
+extension's looks the same, so those aren't sent. `CspOutput` finds the site's
+own on the server instead: it keeps a copy of a page rendered with a policy and,
+at the end of the request, compares its scripts with the policy in the
+response's headers. Every form submission (any `POST`) is checked, other page
+views once a minute per site. One page is enough to report, a form's
+confirmation included, which only the visitor who sent it gets.
+
+With a nonce, a hash or `'strict-dynamic'` in the policy, browsers ignore its
+`'unsafe-inline'`, so every inline script needs a matching nonce or hash.
+Inline event handlers (`onclick`) can't have a nonce, so such a policy blocks
+them all unless `script-src-attr` allows them. A script file is checked only
+under `'strict-dynamic'`; otherwise the policy's hosts decide, and the
+browser's report names another origin's (not one of the site's own, blocked by
+a policy without `'self'`). A report-only policy's are reported as
+`report csp-report-only …`.
+
+An inline script can hold what the visitor typed, so a line names it by its
+`id`, or else the first function it calls or name in it, never its strings,
+and a file by its host and path. Where strings can't be told from code for sure,
+or the name is in what the visitor sent, it may be `unnamed`. The page is given by its post's id, not its path. At most 20
+scripts are reported per 12 h, site and kind of policy, then a line says the
+rest aren't.
+
+What a plugin prints on the `wp` hook is copied in a buffer closed right after
+it, and the page itself from WordPress's own template buffer, which holds a
+checked page back until it's rendered. WordPress has that from 6.9; on an older
+one only what's printed on `wp` is checked. A theme that adds nonces in an output
+buffer over the whole page has to open that on `wp`. One opened earlier changes
+the page after this check, which then reports scripts the browser runs; with one
+opened later (on `template_redirect`), only what's printed on `wp` is checked.
+
+Not covered: a page served from cache (checked when it was rendered), the
+admin and login pages, pages rendered for someone who can edit posts, HTML
+returned by REST or `admin-ajax.php`, code a script such as GTM adds in the
+browser, `javascript:` links, a policy in a `<meta>` tag, a FacetWP refresh, and
+what's past 2 MB of a page.
 
 ## Reporting from other plugins
 

@@ -4,6 +4,7 @@ namespace GeneroWP\Monitoring;
 
 use GeneroWP\Monitoring\Checks\AcornErrors;
 use GeneroWP\Monitoring\Checks\Check;
+use GeneroWP\Monitoring\Checks\CspOutput;
 use GeneroWP\Monitoring\Checks\EntryErrorNotes;
 use GeneroWP\Monitoring\Checks\FeedsNotRun;
 use GeneroWP\Monitoring\Checks\FormHttpFailures;
@@ -52,6 +53,7 @@ final class Plugin
             new FeedsNotRun,
             new FormSilence,
             new JsErrors,
+            new CspOutput,
             new Reports,
             new RateLimiter,
             new Jobs,
