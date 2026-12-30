@@ -150,6 +150,16 @@ class SpamEntriesTest extends TestCase
         $this->assertSame([], $this->lines);
     }
 
+    public function test_cleantalk_high_spam_risk_network_is_skipped(): void
+    {
+        $GLOBALS['ct_gform_is_spam'] = true;
+        $GLOBALS['ct_gform_response'] = '*** Forbidden. Contains contacts. Your IP belongs to a high spam risk network. <b>Anti-Spam by CleanTalk</b>. ***';
+        $this->submitAsSpam('', '');
+        unset($GLOBALS['ct_gform_is_spam'], $GLOBALS['ct_gform_response']);
+
+        $this->assertSame([], $this->lines);
+    }
+
     public function test_an_entry_that_is_not_spam_is_not_logged(): void
     {
         $result = \GFAPI::submit_form($this->form(), ['input_1' => 'Jane']);
