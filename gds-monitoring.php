@@ -8,6 +8,7 @@ Version:      1.9.1
 Author:       Genero
 Author URI:   https://genero.fi/
 License:      MIT
+Tested up to: 7.2
 */
 
 use GeneroWP\Monitoring\Plugin;
