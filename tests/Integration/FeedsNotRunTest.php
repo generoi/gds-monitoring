@@ -159,8 +159,10 @@ class FeedsNotRunTest extends TestCase
         $addon = \GFAddOn::get_addon_by_slug('gdstestfeed');
         $path = new \ReflectionProperty($addon, '_path');
         $was = $path->getValue($addon);
-        $path->setValue($addon, 'gds-monitoring/gds-monitoring.php');
-        update_option('active_plugins', [plugin_basename(\GFCommon::get_base_path().'/gravityforms.php')]);
+        $gravityForms = plugin_basename(\GFCommon::get_base_path().'/gravityforms.php');
+        require_once ABSPATH.'wp-admin/includes/plugin.php';
+        $path->setValue($addon, array_key_first(array_diff_key(get_plugins(), [$gravityForms => true])));
+        update_option('active_plugins', [$gravityForms]);
 
         (new FeedsNotRun)->run($now);
         $path->setValue($addon, $was);

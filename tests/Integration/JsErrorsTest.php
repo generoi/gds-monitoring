@@ -14,9 +14,9 @@ class JsErrorsTest extends TestCase
     private const MESSAGE = "TypeError: Cannot read properties of null (reading 'click')";
 
     /** A script that is on the server. */
-    private const FILE = '/plugins/gds-monitoring/tests/e2e/throws.js';
+    private const FILE = '/'.GDS_MONITORING_TESTED_DIR.'/tests/e2e/throws.js';
 
-    private const LINE = "gds-monitoring: report js blog 1: TypeError: Cannot read properties of null (reading 'click') at plugins/gds-monitoring/tests/e2e/throws.js:12";
+    private const LINE = "gds-monitoring: report js blog 1: TypeError: Cannot read properties of null (reading 'click') at ".GDS_MONITORING_TESTED_DIR.'/tests/e2e/throws.js:12';
 
     private int $ipCounter = 0;
 
@@ -180,7 +180,7 @@ class JsErrorsTest extends TestCase
             $this->send("Error: no account for jane@example.com\u{2028}next");
         }
 
-        $this->assertSame(['gds-monitoring: report js blog 1: Error: no account for <email> next at plugins/gds-monitoring/tests/e2e/throws.js:12'], $this->lines);
+        $this->assertSame(['gds-monitoring: report js blog 1: Error: no account for <email> next at '.GDS_MONITORING_TESTED_DIR.'/tests/e2e/throws.js:12'], $this->lines);
     }
 
     public function test_after_10_lines_in_12_hours_one_more_says_the_rest_are_not_reported(): void
@@ -227,7 +227,7 @@ class JsErrorsTest extends TestCase
 
     public function test_a_file_on_the_server_that_failed_to_load_is_not_reported(): void
     {
-        foreach ([self::FILE, '/plugins/gds-monitoring/tests/e2e/%74hrows.js', '/../wp-config.php.js', "/x.js\0"] as $file) {
+        foreach ([self::FILE, '/'.GDS_MONITORING_TESTED_DIR.'/tests/e2e/%74hrows.js', '/../wp-config.php.js', "/x.js\0"] as $file) {
             for ($i = 0; $i < 5; $i++) {
                 $this->send(JsErrors::MISSING, self::path($file), 0);
             }
@@ -711,7 +711,7 @@ class JsErrorsTest extends TestCase
         }
 
         $this->assertSame([
-            'gds-monitoring: report js blog 1: ReferenceError: Cookies is not defined at plugins/gds-monitoring/tests/e2e/throws.js:2',
+            'gds-monitoring: report js blog 1: ReferenceError: Cookies is not defined at '.GDS_MONITORING_TESTED_DIR.'/tests/e2e/throws.js:2',
         ], $this->lines);
     }
 
